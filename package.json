@@ -1,0 +1,18 @@
+{
+  "name": "minecraft-afk-telegram-bot",
+  "version": "1.0.0",
+  "description": "Minecraft 1.20.1 AFK bot with auto /login, auto /afk, and Telegram chat/command bridge",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node --check src/index.js && node --check src/config.js && node --check src/minecraftBot.js && node --check src/telegramBridge.js && node --check src/healthServer.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "grammy": "^1.32.0",
+    "mineflayer": "^4.23.0"
+  }
+}

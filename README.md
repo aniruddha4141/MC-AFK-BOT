@@ -1,0 +1,73 @@
+# Minecraft 1.20.1 AFK Bot + Telegram Bridge
+
+A lightweight Node.js bot using [Mineflayer](https://github.com/PrismarineJS/mineflayer) and [grammY](https://grammy.dev/) that:
+
+- Joins a Minecraft **1.20.1** server using your chosen username and server IP:port
+- Automatically runs `/login <password>` after spawning
+- Automatically runs `/afk` after logging in and stays online
+- Auto-reconnects with exponential backoff if kicked or disconnected (until you send `/disconnect`)
+- Forwards all Minecraft server chat to your **Telegram** chat
+- Lets you send messages from Telegram directly into Minecraft chat as your bot username
+- Lets you run Minecraft commands (`/cmd <command>`) and control the bot from Telegram
+- Exposes an HTTP health check endpoint on `$PORT` (default `8080`) for cloud hosting
+
+## Telegram Commands
+
+| Command | Description |
+| --- | --- |
+| `/start` | Welcome message & shows your Chat ID if not paired yet |
+| `/help` | List all available commands |
+| `/status` | Bot state, server, username, version, uptime, health, food, position |
+| `/connect <ip> [port] [username]` | Join or switch to a server (saved to `data/state.json`) |
+| `/setuser <username>` | Change Minecraft username and reconnect |
+| `/setpass <password>` | Save `/login` password (attempts to delete your Telegram message) |
+| `/login [password]` | Manually send `/login` to the server |
+| `/afk` | Send `/afk` command to the server |
+| `/cmd <command>` | Run any Minecraft command (e.g. `/cmd home`, `/cmd list`) |
+| `/players` | List online players |
+| `/chat on\|off` | Toggle forwarding server chat to Telegram |
+| `/reconnect` | Reconnect immediately |
+| `/disconnect` | Disconnect and pause auto-reconnect |
+| *plain text (no `/`)* | Sent directly to Minecraft chat as your bot username |
+
+## Local Quick Start
+
+1. Copy `.env.example` to `.env` and fill in your values:
+   ```bash
+   cp .env.example .env
+   ```
+2. Install dependencies:
+   ```bash
+   npm install
+   ```
+3. Start the bot:
+   ```bash
+   npm start
+   ```
+4. Message your Telegram bot `/start` to get your **Chat ID**, set `TELEGRAM_ALLOWED_CHAT_ID` in `.env`, and restart.
+
+## Cloud Hosting Options (24/7 Always-On)
+
+Because a Minecraft AFK bot maintains a **persistent TCP connection** and **Telegram long polling**, you need an **always-on** host (a server that does **not** scale to zero when idle):
+
+### Option 1: Google Cloud Compute Engine (`e2-micro` VM — Recommended for Free/Low Cost)
+A tiny Linux VM runs 24/7 smoothly with Docker:
+```bash
+docker build -t mc-afk-bot .
+docker run -d --name mc-afk-bot --restart unless-stopped \
+  --env-file .env \
+  -p 8080:8080 \
+  mc-afk-bot
+```
+Or run directly with Node.js + `pm2` / `systemd`.
+
+### Option 2: Google Cloud Run (Billed Project Required for 24/7)
+On a **billed** GCP project (BYOP), you can keep 1 instance always alive:
+- `--min-instances=1`
+- `--no-cpu-throttling` (CPU always allocated so the Minecraft socket stays alive)
+- Store `TELEGRAM_BOT_TOKEN` and `MC_LOGIN_PASSWORD` in Secret Manager (`--set-secrets`)
+
+*(Note: Free Starter Tier Cloud Run scales to zero when no HTTP requests arrive, so it will disconnect the bot after inactivity.)*
+
+### Option 3: Other Always-On Hosts (Docker Ready)
+This repo includes a production `Dockerfile`, so you can deploy directly to any Docker host (Railway, Fly.io, Render Background Worker, or any VPS) and set the environment variables from `.env.example`.

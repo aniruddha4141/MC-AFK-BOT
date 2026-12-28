@@ -1,0 +1,118 @@
+const fs = require('fs');
+const path = require('path');
+require('dotenv').config();
+
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const STATE_FILE = path.join(DATA_DIR, 'state.json');
+
+function toBool(value, defaultValue) {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  const normalized = String(value).trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(normalized)) return true;
+  if (['false', '0', 'no', 'off'].includes(normalized)) return false;
+  return defaultValue;
+}
+
+function toInt(value, defaultValue) {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  const parsed = Number.parseInt(String(value), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : defaultValue;
+}
+
+function loadSavedState() {
+  try {
+    if (!fs.existsSync(STATE_FILE)) return {};
+    const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (err) {
+    console.warn('[Config] Failed to read state.json, using defaults:', err.message);
+    return {};
+  }
+}
+
+function saveState(state) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const payload = {
+      mcHost: state.mcHost,
+      mcPort: state.mcPort,
+      mcUsername: state.mcUsername,
+      mcVersion: state.mcVersion,
+      autoAfk: state.autoAfk,
+      autoReconnect: state.autoReconnect,
+      chatForwarding: state.chatForwarding,
+      allowedChatId: state.allowedChatId || null,
+      // Persist dynamically set password only if user updated it via /setpass
+      // Environment variable MC_LOGIN_PASSWORD is always preferred when present.
+      savedLoginPassword: state.savedLoginPassword || null,
+    };
+    fs.writeFileSync(STATE_FILE, JSON.stringify(payload, null, 2), { mode: 0o600 });
+  } catch (err) {
+    console.warn('[Config] Failed to write state.json:', err.message);
+  }
+}
+
+function createConfig() {
+  const saved = loadSavedState();
+
+  const envHost = (process.env.MC_HOST || '').trim();
+  const envPort = toInt(process.env.MC_PORT, 0);
+  const envUsername = (process.env.MC_USERNAME || '').trim();
+  const envVersion = (process.env.MC_VERSION || '').trim();
+  const envPassword = process.env.MC_LOGIN_PASSWORD || '';
+  const envAllowedChatId = (process.env.TELEGRAM_ALLOWED_CHAT_ID || '').trim();
+
+  const state = {
+    // Minecraft connection settings
+    mcHost: envHost || saved.mcHost || '',
+    mcPort: envPort > 0 ? envPort : saved.mcPort || 25565,
+    mcUsername: envUsername || saved.mcUsername || '',
+    mcVersion: envVersion || saved.mcVersion || '1.20.1',
+    mcAuth: (process.env.MC_AUTH || 'offline').trim().toLowerCase(),
+
+    // Login & AFK timing
+    envLoginPassword: envPassword,
+    savedLoginPassword: saved.savedLoginPassword || null,
+    loginDelayMs: toInt(process.env.LOGIN_DELAY_MS, 2500),
+    afkCommand: (process.env.AFK_COMMAND || '/afk').trim() || '/afk',
+    afkDelayMs: toInt(process.env.AFK_DELAY_MS, 2500),
+    autoAfk: saved.autoAfk !== undefined ? Boolean(saved.autoAfk) : toBool(process.env.AUTO_AFK, true),
+    autoReconnect:
+      saved.autoReconnect !== undefined ? Boolean(saved.autoReconnect) : toBool(process.env.AUTO_RECONNECT, true),
+    reconnectBaseMs: toInt(process.env.RECONNECT_BASE_MS, 5000),
+    reconnectMaxMs: toInt(process.env.RECONNECT_MAX_MS, 60000),
+
+    // Telegram settings
+    telegramToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+    allowedChatId: envAllowedChatId || saved.allowedChatId || '',
+    autoPairFirstUser: toBool(process.env.TELEGRAM_AUTO_PAIR, false),
+    chatForwarding:
+      saved.chatForwarding !== undefined
+        ? Boolean(saved.chatForwarding)
+        : toBool(process.env.CHAT_FORWARDING, true),
+    chatFlushMs: toInt(process.env.CHAT_FLUSH_MS, 1500),
+
+    // HTTP health server
+    port: toInt(process.env.PORT, 8080) || 8080,
+  };
+
+  return {
+    state,
+    getLoginPassword() {
+      return state.envLoginPassword || state.savedLoginPassword || '';
+    },
+    hasLoginPassword() {
+      return Boolean(state.envLoginPassword || state.savedLoginPassword);
+    },
+    update(patch) {
+      Object.assign(state, patch);
+      saveState(state);
+      return state;
+    },
+  };
+}
+
+module.exports = { createConfig };

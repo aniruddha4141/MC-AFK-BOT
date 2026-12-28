@@ -1,0 +1,391 @@
+const EventEmitter = require('events');
+const mineflayer = require('mineflayer');
+
+function formatReason(reason) {
+  if (!reason) return 'Unknown reason';
+  if (typeof reason === 'string') {
+    try {
+      const parsed = JSON.parse(reason);
+      return extractComponentText(parsed) || reason;
+    } catch {
+      return reason;
+    }
+  }
+  return extractComponentText(reason) || JSON.stringify(reason);
+}
+
+function extractComponentText(component) {
+  if (!component) return '';
+  if (typeof component === 'string') return component;
+  if (Array.isArray(component)) return component.map(extractComponentText).join('');
+  let text = '';
+  if (typeof component.text === 'string') text += component.text;
+  if (typeof component.translate === 'string') {
+    text += component.translate;
+    if (Array.isArray(component.with)) {
+      text += ' ' + component.with.map(extractComponentText).join(' ');
+    }
+  }
+  if (Array.isArray(component.extra)) {
+    text += component.extra.map(extractComponentText).join('');
+  }
+  return text.replace(/§[0-9a-fk-or]/gi, '').trim();
+}
+
+function formatDuration(ms) {
+  if (!ms || ms < 0) return '0s';
+  const totalSec = Math.floor(ms / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (mins > 0) parts.push(`${mins}m`);
+  parts.push(`${secs}s`);
+  return parts.join(' ');
+}
+
+class MinecraftAfkBot extends EventEmitter {
+  constructor(config) {
+    super();
+    this.config = config;
+    this.bot = null;
+    this.state = 'disconnected'; // disconnected | connecting | connected | reconnecting
+    this.manualDisconnect = false;
+    this.connectedAt = null;
+    this.lastError = null;
+    this.lastDisconnectReason = null;
+    this.loginSent = false;
+    this.afkSent = false;
+    this.reconnectAttempts = 0;
+
+    this.loginTimer = null;
+    this.afkTimer = null;
+    this.reconnectTimer = null;
+  }
+
+  clearTimers() {
+    if (this.loginTimer) {
+      clearTimeout(this.loginTimer);
+      this.loginTimer = null;
+    }
+    if (this.afkTimer) {
+      clearTimeout(this.afkTimer);
+      this.afkTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  connect() {
+    const { mcHost, mcPort, mcUsername, mcVersion, mcAuth } = this.config.state;
+
+    if (!mcHost || !mcUsername) {
+      const msg = 'Server IP (MC_HOST) and Username (MC_USERNAME) must be set before connecting.';
+      this.lastError = msg;
+      this.state = 'disconnected';
+      this.emit('notice', `⚠️ ${msg}`);
+      return false;
+    }
+
+    this.manualDisconnect = false;
+    this.clearTimers();
+
+    if (this.bot) {
+      this._destroyCurrentBot();
+    }
+
+    this.state = 'connecting';
+    this.loginSent = false;
+    this.afkSent = false;
+    this.lastError = null;
+
+    console.log(`[MC] Connecting to ${mcHost}:${mcPort} as ${mcUsername} (version ${mcVersion}, auth ${mcAuth})...`);
+    this.emit('notice', `🔌 Connecting to \`${mcHost}:${mcPort}\` as \`${mcUsername}\` (v${mcVersion})...`);
+
+    let bot;
+    try {
+      bot = mineflayer.createBot({
+        host: mcHost,
+        port: mcPort,
+        username: mcUsername,
+        version: mcVersion,
+        auth: mcAuth === 'microsoft' ? 'microsoft' : 'offline',
+        hideErrors: false,
+      });
+    } catch (err) {
+      this.lastError = err.message;
+      this.state = 'disconnected';
+      console.error('[MC] Failed to create bot:', err.message);
+      this.emit('notice', `❌ Failed to create bot: ${err.message}`);
+      this._scheduleReconnect('createBot error');
+      return false;
+    }
+
+    this.bot = bot;
+
+    bot.once('spawn', () => {
+      if (this.bot !== bot) return;
+      this.state = 'connected';
+      this.connectedAt = Date.now();
+      this.reconnectAttempts = 0;
+      this.lastDisconnectReason = null;
+      console.log(`[MC] Spawned in ${mcHost}:${mcPort} as ${bot.username}`);
+      this.emit('notice', `✅ Joined \`${mcHost}:${mcPort}\` as \`${bot.username}\` (v${mcVersion})`);
+      this._runPostJoinSequence(bot);
+    });
+
+    bot.on('messagestr', (message) => {
+      if (this.bot !== bot) return;
+      const clean = String(message || '').replace(/§[0-9a-fk-or]/gi, '').trim();
+      if (!clean) return;
+      console.log(`[MC Chat] ${clean}`);
+      this.emit('chat', clean);
+    });
+
+    bot.on('kicked', (reason) => {
+      if (this.bot !== bot) return;
+      const readable = formatReason(reason);
+      this.lastDisconnectReason = `Kicked: ${readable}`;
+      console.warn(`[MC] Kicked: ${readable}`);
+      this.emit('notice', `🚫 Kicked from server: ${readable}`);
+    });
+
+    bot.on('error', (err) => {
+      if (this.bot !== bot) return;
+      this.lastError = err.message;
+      console.error('[MC] Error:', err.message);
+      this.emit('notice', `⚠️ Connection error: ${err.message}`);
+    });
+
+    bot.once('end', (reason) => {
+      if (this.bot !== bot) return;
+      this.bot = null;
+      this.clearTimers();
+      this.connectedAt = null;
+      this.loginSent = false;
+      this.afkSent = false;
+
+      const readable = this.lastDisconnectReason || formatReason(reason);
+      this.lastDisconnectReason = readable;
+      console.log(`[MC] Disconnected: ${readable}`);
+
+      if (this.manualDisconnect) {
+        this.state = 'disconnected';
+        this.emit('notice', `⏹ Disconnected manually.`);
+      } else {
+        this.emit('notice', `🔴 Disconnected: ${readable}`);
+        this._scheduleReconnect(readable);
+      }
+    });
+
+    return true;
+  }
+
+  _runPostJoinSequence(bot) {
+    const { loginDelayMs, afkDelayMs, autoAfk, afkCommand } = this.config.state;
+    const hasPassword = this.config.hasLoginPassword();
+
+    if (hasPassword) {
+      this.loginTimer = setTimeout(() => {
+        if (this.bot !== bot || this.state !== 'connected') return;
+        const ok = this.sendLogin();
+        if (ok && autoAfk) {
+          this.afkTimer = setTimeout(() => {
+            if (this.bot !== bot || this.state !== 'connected') return;
+            this.sendAfk();
+          }, afkDelayMs);
+        }
+      }, loginDelayMs);
+    } else {
+      console.log('[MC] No MC_LOGIN_PASSWORD set; skipping automatic /login.');
+      this.emit('notice', 'ℹ️ No login password configured. Use `/setpass <password>` or `/login <password>` if the server requires login.');
+      if (autoAfk) {
+        this.afkTimer = setTimeout(() => {
+          if (this.bot !== bot || this.state !== 'connected') return;
+          this.sendAfk();
+        }, afkDelayMs);
+      }
+    }
+
+    if (!autoAfk) {
+      console.log(`[MC] AUTO_AFK is disabled; skipping automatic ${afkCommand}.`);
+    }
+  }
+
+  _scheduleReconnect(reason) {
+    if (!this.config.state.autoReconnect || this.manualDisconnect) {
+      this.state = 'disconnected';
+      return;
+    }
+
+    this.state = 'reconnecting';
+    const { reconnectBaseMs, reconnectMaxMs } = this.config.state;
+    const delay = Math.min(reconnectBaseMs * Math.pow(2, this.reconnectAttempts), reconnectMaxMs);
+    this.reconnectAttempts += 1;
+
+    console.log(`[MC] Reconnecting in ${Math.round(delay / 1000)}s (attempt ${this.reconnectAttempts})... Reason: ${reason}`);
+    this.emit('notice', `🔄 Reconnecting in ${Math.round(delay / 1000)}s (attempt #${this.reconnectAttempts})...`);
+
+    this.reconnectTimer = setTimeout(() => {
+      if (this.manualDisconnect) return;
+      this.connect();
+    }, delay);
+  }
+
+  _destroyCurrentBot() {
+    const oldBot = this.bot;
+    this.bot = null;
+    this.connectedAt = null;
+    this.loginSent = false;
+    this.afkSent = false;
+    if (oldBot) {
+      try {
+        oldBot.removeAllListeners();
+        oldBot.quit('Reconnecting');
+      } catch {
+        try {
+          oldBot.end();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
+  }
+
+  disconnect() {
+    this.manualDisconnect = true;
+    this.clearTimers();
+    this.reconnectAttempts = 0;
+    this.state = 'disconnected';
+
+    if (this.bot) {
+      const oldBot = this.bot;
+      this.bot = null;
+      this.connectedAt = null;
+      this.loginSent = false;
+      this.afkSent = false;
+      try {
+        oldBot.quit('Disconnected by Telegram user');
+      } catch {
+        try {
+          oldBot.end();
+        } catch {
+          // ignore
+        }
+      }
+      this.emit('notice', '⏹ Disconnected from server. Auto-reconnect paused until `/reconnect` or `/connect`.');
+      return true;
+    }
+
+    return false;
+  }
+
+  reconnect() {
+    this.manualDisconnect = false;
+    this.reconnectAttempts = 0;
+    return this.connect();
+  }
+
+  isConnected() {
+    return Boolean(this.bot && this.state === 'connected');
+  }
+
+  sendChat(message) {
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Bot is not connected to the server.' };
+    }
+    const text = String(message || '').trim();
+    if (!text) {
+      return { ok: false, error: 'Message cannot be empty.' };
+    }
+    this.bot.chat(text);
+    const isSensitive = /^\/(login|l|register|reg|changepassword)\b/i.test(text);
+    if (isSensitive) {
+      console.log('[MC] Sent sensitive auth command (redacted).');
+    } else {
+      console.log(`[MC Send] ${text}`);
+    }
+    return { ok: true };
+  }
+
+  sendCommand(rawCommand) {
+    const trimmed = String(rawCommand || '').trim();
+    if (!trimmed) {
+      return { ok: false, error: 'Command cannot be empty.' };
+    }
+    const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    return this.sendChat(normalized);
+  }
+
+  sendLogin(overridePassword) {
+    const password = overridePassword || this.config.getLoginPassword();
+    if (!password) {
+      return false;
+    }
+    const res = this.sendCommand(`/login ${password}`);
+    if (res.ok) {
+      this.loginSent = true;
+      console.log('[MC] Sent /login command (password hidden).');
+      this.emit('notice', '🔑 Sent `/login` command (password hidden).');
+      return true;
+    }
+    return false;
+  }
+
+  sendAfk() {
+    const cmd = this.config.state.afkCommand || '/afk';
+    const res = this.sendCommand(cmd);
+    if (res.ok) {
+      this.afkSent = true;
+      console.log(`[MC] Sent ${cmd} command.`);
+      this.emit('notice', `💤 Sent \`${cmd}\` to mark status as AFK.`);
+      return true;
+    }
+    return false;
+  }
+
+  getPlayers() {
+    if (!this.isConnected() || !this.bot.players) return [];
+    return Object.keys(this.bot.players).sort((a, b) => a.localeCompare(b));
+  }
+
+  getStatus() {
+    const { mcHost, mcPort, mcUsername, mcVersion, autoAfk, autoReconnect, chatForwarding } = this.config.state;
+    const connected = this.isConnected();
+    const pos = connected && this.bot.entity && this.bot.entity.position
+      ? {
+          x: Math.round(this.bot.entity.position.x),
+          y: Math.round(this.bot.entity.position.y),
+          z: Math.round(this.bot.entity.position.z),
+        }
+      : null;
+
+    return {
+      state: this.state,
+      connected,
+      server: mcHost ? `${mcHost}:${mcPort}` : null,
+      username: (connected && this.bot.username) || mcUsername || null,
+      version: mcVersion,
+      uptime: connected && this.connectedAt ? formatDuration(Date.now() - this.connectedAt) : null,
+      health: connected && typeof this.bot.health === 'number' ? Math.round(this.bot.health) : null,
+      food: connected && typeof this.bot.food === 'number' ? Math.round(this.bot.food) : null,
+      position: pos,
+      loginSent: this.loginSent,
+      afkSent: this.afkSent,
+      autoAfk,
+      autoReconnect,
+      chatForwarding,
+      passwordConfigured: this.config.hasLoginPassword(),
+      playerCount: connected ? this.getPlayers().length : 0,
+      lastError: this.lastError,
+      lastDisconnectReason: this.lastDisconnectReason,
+    };
+  }
+}
+
+module.exports = { MinecraftAfkBot };
