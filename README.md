@@ -26,6 +26,9 @@ A lightweight Node.js bot using [Mineflayer](https://github.com/PrismarineJS/min
 | `/cmd <command>` | Run any Minecraft command (e.g. `/cmd home`, `/cmd list`) |
 | `/screenshot` | Capture a 3D POV PNG screenshot of what the bot sees (alias: `/screenshop`) |
 | `/timer` | Set auto disconnect/reconnect timers (e.g. `/timer 3h 30m`, `/timer 3h at 06:00`, `/timer off`) |
+| `/autoeat [on\|off\|1-19]` | View or toggle auto-eating safe food from inventory & set hunger threshold |
+| `/eat` | Eat a safe food item from inventory right now |
+| `/armor [auto on\|off]` | Equip best armor from inventory & view equipped slots |
 | `/players` | List online players |
 | `/chat on\|off` | Toggle forwarding server chat to Telegram |
 | `/reconnect` | Reconnect immediately |

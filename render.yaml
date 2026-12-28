@@ -43,5 +43,11 @@ services:
         value: "true"
       - key: TIMEZONE
         value: "Asia/Kolkata"
+      - key: AUTO_EAT
+        value: "true"
+      - key: AUTO_EAT_THRESHOLD
+        value: "14"
+      - key: AUTO_ARMOR
+        value: "true"
       - key: PORT
         value: "8080"

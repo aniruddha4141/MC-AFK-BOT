@@ -80,6 +80,9 @@ function saveState(state) {
       autoReconnectAt: state.autoReconnectAt || '',
       timerLoop: state.timerLoop !== undefined ? Boolean(state.timerLoop) : true,
       timezone: state.timezone || DEFAULT_TIMEZONE,
+      autoEat: state.autoEat !== undefined ? Boolean(state.autoEat) : true,
+      autoEatThreshold: state.autoEatThreshold || 14,
+      autoArmor: state.autoArmor !== undefined ? Boolean(state.autoArmor) : true,
     };
     fs.writeFileSync(STATE_FILE, JSON.stringify(payload, null, 2), { mode: 0o600 });
   } catch (err) {
@@ -165,6 +168,17 @@ function createConfig() {
       if (saved.timezone && isValidTimeZone(saved.timezone)) return saved.timezone;
       return DEFAULT_TIMEZONE;
     })(),
+
+    // Auto-eat settings
+    autoEat: saved.autoEat !== undefined ? Boolean(saved.autoEat) : toBool(process.env.AUTO_EAT, true),
+    autoEatThreshold: (() => {
+      const envThr = toInt(process.env.AUTO_EAT_THRESHOLD, 0);
+      const val = envThr > 0 ? envThr : typeof saved.autoEatThreshold === 'number' ? saved.autoEatThreshold : 14;
+      return Math.min(19, Math.max(1, val));
+    })(),
+
+    // Auto-armor settings
+    autoArmor: saved.autoArmor !== undefined ? Boolean(saved.autoArmor) : toBool(process.env.AUTO_ARMOR, true),
   };
 
   return {

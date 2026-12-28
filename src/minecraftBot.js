@@ -7,6 +7,12 @@ const {
   formatDuration,
   formatClockTime,
 } = require('./timerUtils');
+const {
+  listSafeFoods,
+  pickBestFood,
+  getEquippedArmor,
+  equipBestArmor,
+} = require('./inventoryUtils');
 
 function formatReason(reason) {
   if (!reason) return 'Unknown reason';
@@ -63,6 +69,12 @@ class MinecraftAfkBot extends EventEmitter {
     this.scheduledReconnectTimer = null;
     this.scheduledReconnectAt = null;
     this.scheduledPause = false;
+
+    // Auto-eat & auto-armor
+    this.isEating = false;
+    this.eatInterval = null;
+    this.armorDebounceTimer = null;
+    this.lastNoFoodAlertAt = 0;
   }
 
   clearTimers() {
@@ -78,6 +90,15 @@ class MinecraftAfkBot extends EventEmitter {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.eatInterval) {
+      clearInterval(this.eatInterval);
+      this.eatInterval = null;
+    }
+    if (this.armorDebounceTimer) {
+      clearTimeout(this.armorDebounceTimer);
+      this.armorDebounceTimer = null;
+    }
+    this.isEating = false;
   }
 
   clearScheduledDisconnectTimer() {
@@ -158,6 +179,36 @@ class MinecraftAfkBot extends EventEmitter {
       if (this.config.state.autoDisconnectAfterMs > 0) {
         this._armDisconnectTimer(this.config.state.autoDisconnectAfterMs, false);
       }
+
+      // Start periodic auto-eat check
+      this.eatInterval = setInterval(() => {
+        if (this.bot !== bot || this.state !== 'connected') return;
+        this.maybeAutoEat();
+      }, 10000);
+
+      // Equip best armor shortly after spawning (once inventory packets arrive)
+      if (this.config.state.autoArmor) {
+        this.armorDebounceTimer = setTimeout(() => {
+          if (this.bot !== bot || this.state !== 'connected') return;
+          this.equipArmorNow({ silentIfNone: true });
+        }, 3000);
+      }
+    });
+
+    bot.on('health', () => {
+      if (this.bot !== bot || this.state !== 'connected') return;
+      this.maybeAutoEat();
+    });
+
+    bot.on('playerCollect', (collector) => {
+      if (this.bot !== bot || this.state !== 'connected') return;
+      if (!this.config.state.autoArmor) return;
+      if (!collector || collector !== bot.entity) return;
+      if (this.armorDebounceTimer) clearTimeout(this.armorDebounceTimer);
+      this.armorDebounceTimer = setTimeout(() => {
+        if (this.bot !== bot || this.state !== 'connected') return;
+        this.equipArmorNow({ silentIfNone: true });
+      }, 1000);
     });
 
     bot.on('message', (jsonMsg, position) => {
@@ -543,13 +594,110 @@ class MinecraftAfkBot extends EventEmitter {
     }
   }
 
+  async maybeAutoEat() {
+    if (!this.isConnected() || !this.config.state.autoEat || this.isEating) return;
+    const food = typeof this.bot.food === 'number' ? this.bot.food : 20;
+    const threshold = this.config.state.autoEatThreshold || 14;
+    if (food > threshold) return;
+    await this.eatNow({ force: false, silentNoFood: true });
+  }
+
+  async eatNow({ force = false, silentNoFood = false } = {}) {
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Bot is not connected to the server.' };
+    }
+    if (this.isEating) {
+      return { ok: false, error: 'Bot is already eating.' };
+    }
+
+    const beforeFood = typeof this.bot.food === 'number' ? Math.round(this.bot.food) : 20;
+    const hp = typeof this.bot.health === 'number' ? this.bot.health : 20;
+    if (beforeFood >= 20 && !force) {
+      return { ok: false, error: 'Hunger bar is already full (20/20).' };
+    }
+
+    const allowGoldenApple = force || hp <= 8;
+    const item = pickBestFood(this.bot, { allowGoldenApple });
+    if (!item) {
+      if (silentNoFood) {
+        const now = Date.now();
+        if (now - this.lastNoFoodAlertAt > 10 * 60 * 1000) {
+          this.lastNoFoodAlertAt = now;
+          this.emit('notice', `⚠️ Low hunger (${beforeFood}/20) but no safe food found in inventory.`);
+        }
+      }
+      return { ok: false, error: 'No safe food found in inventory.' };
+    }
+
+    const activeBot = this.bot;
+    this.isEating = true;
+    try {
+      await activeBot.equip(item, 'hand');
+      await activeBot.consume();
+      const afterFood = typeof activeBot.food === 'number' ? Math.round(activeBot.food) : beforeFood;
+      console.log(`[MC] Ate ${item.name} (Food: ${beforeFood} -> ${afterFood})`);
+      this.emit('notice', `🍗 Ate \`${item.name}\` (Food: ${beforeFood} → ${afterFood})`);
+      return { ok: true, item: item.name, beforeFood, afterFood };
+    } catch (err) {
+      console.warn('[MC] Failed to eat:', err.message);
+      return { ok: false, error: `Failed to eat ${item.name}: ${err.message}` };
+    } finally {
+      this.isEating = false;
+    }
+  }
+
+  getFoodSummary() {
+    if (!this.isConnected()) return { foods: [], food: null, health: null };
+    return {
+      foods: listSafeFoods(this.bot),
+      food: typeof this.bot.food === 'number' ? Math.round(this.bot.food) : null,
+      health: typeof this.bot.health === 'number' ? Math.round(this.bot.health) : null,
+    };
+  }
+
+  async equipArmorNow({ silentIfNone = false } = {}) {
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Bot is not connected to the server.' };
+    }
+    try {
+      const { equipped, current } = await equipBestArmor(this.bot);
+      if (equipped.length > 0) {
+        const summary = equipped.map((e) => `${e.slot}: \`${e.item}\``).join(', ');
+        console.log(`[MC] Equipped armor: ${equipped.map((e) => `${e.slot}=${e.item}`).join(', ')}`);
+        this.emit('notice', `🛡 Equipped armor — ${summary}`);
+      } else if (!silentIfNone) {
+        console.log('[MC] No better armor found in inventory.');
+      }
+      return { ok: true, equipped, current };
+    } catch (err) {
+      console.warn('[MC] Failed to equip armor:', err.message);
+      return { ok: false, error: `Failed to equip armor: ${err.message}` };
+    }
+  }
+
+  getArmorSummary() {
+    if (!this.isConnected()) return { head: null, torso: null, legs: null, feet: null };
+    return getEquippedArmor(this.bot);
+  }
+
   getPlayers() {
     if (!this.isConnected() || !this.bot.players) return [];
     return Object.keys(this.bot.players).sort((a, b) => a.localeCompare(b));
   }
 
   getStatus() {
-    const { mcHost, mcPort, mcUsername, mcVersion, autoAfk, autoReconnect, chatForwarding } = this.config.state;
+    const {
+      mcHost,
+      mcPort,
+      mcUsername,
+      mcVersion,
+      autoAfk,
+      autoReconnect,
+      chatForwarding,
+      autoEat,
+      autoEatThreshold,
+      autoArmor,
+    } = this.config.state;
     const connected = this.isConnected();
     const pos = connected && this.bot.entity && this.bot.entity.position
       ? {
@@ -574,6 +722,10 @@ class MinecraftAfkBot extends EventEmitter {
       autoAfk,
       autoReconnect,
       chatForwarding,
+      autoEat,
+      autoEatThreshold,
+      autoArmor,
+      armor: connected ? this.getArmorSummary() : null,
       passwordConfigured: this.config.hasLoginPassword(),
       playerCount: connected ? this.getPlayers().length : 0,
       timer: this.getTimerStatus(),

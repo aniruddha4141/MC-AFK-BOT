@@ -147,6 +147,9 @@ class TelegramBridge {
           '/cmd `<command>` - Run a Minecraft command (e.g. `/cmd home`)',
           '/screenshot - Send a POV screenshot of what the bot sees (alias: /screenshop)',
           '/timer - Set auto disconnect/reconnect timer (e.g. `/timer 3h 30m`)',
+          '/autoeat `[on|off|1-19]` - Auto-eat food from inventory & set threshold',
+          '/eat - Eat safe food from inventory right now',
+          '/armor `[auto on|off]` - Equip best armor from inventory & view slots',
           '/players - List online players',
           '/chat `on|off` - Toggle server chat forwarding',
           '/reconnect - Reconnect immediately',
@@ -170,6 +173,7 @@ class TelegramBridge {
         `Login Password: ${s.passwordConfigured ? '✅ Set' : '❌ Not set'}`,
         `Sent /login: ${s.loginSent ? '✅' : '—'} | Sent /afk: ${s.afkSent ? '✅' : '—'}`,
         `Auto-AFK: ${s.autoAfk ? 'ON' : 'OFF'} | Auto-Reconnect: ${s.autoReconnect ? 'ON' : 'OFF'}`,
+        `Auto-Eat: ${s.autoEat ? `ON (≤${s.autoEatThreshold})` : 'OFF'} | Auto-Armor: ${s.autoArmor ? 'ON' : 'OFF'}`,
         `Chat Forwarding: ${s.chatForwarding ? 'ON' : 'OFF'}`,
       ];
       if (s.connected) {
@@ -480,6 +484,105 @@ class TelegramBridge {
       const lines = ['✅ *Timer updated!*', ...formatSummary(t)];
       if (!this.mcBot.isConnected()) {
         lines.push('\nℹ️ Countdown will start as soon as the bot joins the server.');
+      }
+      await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown' });
+    });
+
+    bot.command('autoeat', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const arg = (ctx.match || '').trim().toLowerCase();
+
+      if (arg === 'on') {
+        this.config.update({ autoEat: true });
+        await ctx.reply(`✅ Auto-eat turned *ON* (threshold: ≤ \`${this.config.state.autoEatThreshold}\`/20).`, {
+          parse_mode: 'Markdown',
+        });
+        this.mcBot.maybeAutoEat();
+        return;
+      }
+      if (arg === 'off') {
+        this.config.update({ autoEat: false });
+        await ctx.reply('🔇 Auto-eat turned *OFF*.', { parse_mode: 'Markdown' });
+        return;
+      }
+      if (/^\d+$/.test(arg)) {
+        const val = Number.parseInt(arg, 10);
+        if (val < 1 || val > 19) {
+          await ctx.reply('Please choose a hunger threshold between `1` and `19`.', { parse_mode: 'Markdown' });
+          return;
+        }
+        this.config.update({ autoEatThreshold: val, autoEat: true });
+        await ctx.reply(`✅ Auto-eat *ON* — will eat when food ≤ \`${val}\`/20.`, { parse_mode: 'Markdown' });
+        this.mcBot.maybeAutoEat();
+        return;
+      }
+
+      const summary = this.mcBot.getFoodSummary();
+      const lines = [
+        `🍗 *Auto-Eat:* ${this.config.state.autoEat ? 'ON' : 'OFF'} (threshold: ≤ \`${this.config.state.autoEatThreshold}\`/20)`,
+        `Food: \`${summary.food ?? '-'}\`/20 | HP: \`${summary.health ?? '-'}\`/20`,
+      ];
+      if (summary.foods.length > 0) {
+        lines.push('Safe food in inventory:');
+        for (const f of summary.foods.slice(0, 12)) {
+          lines.push(`• \`${f.name}\` ×${f.count}`);
+        }
+      } else if (this.mcBot.isConnected()) {
+        lines.push('Safe food in inventory: _none_');
+      }
+      lines.push('', 'Usage: `/autoeat on`, `/autoeat off`, `/autoeat 16`, or `/eat`');
+      await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown' });
+    });
+
+    bot.command('eat', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const res = await this.mcBot.eatNow({ force: false });
+      if (!res.ok) {
+        await ctx.reply(`⚠️ ${res.error}`);
+      }
+    });
+
+    bot.command('armor', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const args = (ctx.match || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+      if (args[0] === 'auto') {
+        if (args[1] === 'on') {
+          this.config.update({ autoArmor: true });
+          await ctx.reply('✅ Auto-armor turned *ON*.', { parse_mode: 'Markdown' });
+          await this.mcBot.equipArmorNow({ silentIfNone: true });
+          return;
+        }
+        if (args[1] === 'off') {
+          this.config.update({ autoArmor: false });
+          await ctx.reply('🔇 Auto-armor turned *OFF*.', { parse_mode: 'Markdown' });
+          return;
+        }
+        await ctx.reply('Usage: `/armor auto on` or `/armor auto off`', { parse_mode: 'Markdown' });
+        return;
+      }
+
+      if (!this.mcBot.isConnected()) {
+        await ctx.reply('⚠️ Bot is not connected to the server.');
+        return;
+      }
+
+      const res = await this.mcBot.equipArmorNow({ silentIfNone: false });
+      if (!res.ok) {
+        await ctx.reply(`⚠️ ${res.error}`);
+        return;
+      }
+
+      const c = res.current;
+      const lines = [
+        `🛡 *Armor* (auto: *${this.config.state.autoArmor ? 'ON' : 'OFF'}*)`,
+        `Helmet: \`${c.head || 'empty'}\``,
+        `Chestplate: \`${c.torso || 'empty'}\``,
+        `Leggings: \`${c.legs || 'empty'}\``,
+        `Boots: \`${c.feet || 'empty'}\``,
+      ];
+      if (res.equipped.length === 0) {
+        lines.push('', '_Already wearing the best armor in inventory._');
       }
       await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown' });
     });
