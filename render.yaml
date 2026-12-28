@@ -39,5 +39,9 @@ services:
         value: "true"
       - key: TELEGRAM_AUTO_PAIR
         value: "false"
+      - key: TIMER_LOOP
+        value: "true"
+      - key: TIMEZONE
+        value: "Asia/Kolkata"
       - key: PORT
         value: "8080"

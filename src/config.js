@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
+const { DEFAULT_TIMEZONE, parseDuration, parseTimeOfDay, isValidTimeZone } = require('./timerUtils');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
@@ -74,6 +75,11 @@ function saveState(state) {
       // Persist dynamically set password only if user updated it via /setpass
       // Environment variable MC_LOGIN_PASSWORD is always preferred when present.
       savedLoginPassword: state.savedLoginPassword || null,
+      autoDisconnectAfterMs: state.autoDisconnectAfterMs || 0,
+      autoReconnectAfterMs: state.autoReconnectAfterMs || 0,
+      autoReconnectAt: state.autoReconnectAt || '',
+      timerLoop: state.timerLoop !== undefined ? Boolean(state.timerLoop) : true,
+      timezone: state.timezone || DEFAULT_TIMEZONE,
     };
     fs.writeFileSync(STATE_FILE, JSON.stringify(payload, null, 2), { mode: 0o600 });
   } catch (err) {
@@ -127,6 +133,38 @@ function createConfig() {
 
     // HTTP health server
     port: toInt(process.env.PORT, 8080) || 8080,
+
+    // Scheduled disconnect / reconnect timers
+    autoDisconnectAfterMs: (() => {
+      const envVal = parseDuration(process.env.AUTO_DISCONNECT_AFTER);
+      if (envVal !== null) return envVal;
+      return typeof saved.autoDisconnectAfterMs === 'number' && saved.autoDisconnectAfterMs >= 0
+        ? saved.autoDisconnectAfterMs
+        : 0;
+    })(),
+    autoReconnectAfterMs: (() => {
+      const envVal = parseDuration(process.env.AUTO_RECONNECT_AFTER);
+      if (envVal !== null) return envVal;
+      return typeof saved.autoReconnectAfterMs === 'number' && saved.autoReconnectAfterMs >= 0
+        ? saved.autoReconnectAfterMs
+        : 0;
+    })(),
+    autoReconnectAt: (() => {
+      const envAt = (process.env.AUTO_RECONNECT_AT || '').trim();
+      if (envAt) {
+        const parsedAt = parseTimeOfDay(envAt);
+        return parsedAt ? parsedAt.label : '';
+      }
+      return typeof saved.autoReconnectAt === 'string' ? saved.autoReconnectAt : '';
+    })(),
+    timerLoop:
+      saved.timerLoop !== undefined ? Boolean(saved.timerLoop) : toBool(process.env.TIMER_LOOP, true),
+    timezone: (() => {
+      const envTz = (process.env.TIMEZONE || '').trim();
+      if (envTz && isValidTimeZone(envTz)) return envTz;
+      if (saved.timezone && isValidTimeZone(saved.timezone)) return saved.timezone;
+      return DEFAULT_TIMEZONE;
+    })(),
   };
 
   return {

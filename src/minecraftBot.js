@@ -1,6 +1,12 @@
 const EventEmitter = require('events');
 const mineflayer = require('mineflayer');
 const { renderBotScreenshot } = require('./screenshotRenderer');
+const {
+  parseTimeOfDay,
+  getMsUntilTimeOfDay,
+  formatDuration,
+  formatClockTime,
+} = require('./timerUtils');
 
 function formatReason(reason) {
   if (!reason) return 'Unknown reason';
@@ -33,21 +39,6 @@ function extractComponentText(component) {
   return text.replace(/§[0-9a-fk-or]/gi, '').trim();
 }
 
-function formatDuration(ms) {
-  if (!ms || ms < 0) return '0s';
-  const totalSec = Math.floor(ms / 1000);
-  const days = Math.floor(totalSec / 86400);
-  const hours = Math.floor((totalSec % 86400) / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  const parts = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0) parts.push(`${hours}h`);
-  if (mins > 0) parts.push(`${mins}m`);
-  parts.push(`${secs}s`);
-  return parts.join(' ');
-}
-
 class MinecraftAfkBot extends EventEmitter {
   constructor(config) {
     super();
@@ -65,6 +56,13 @@ class MinecraftAfkBot extends EventEmitter {
     this.loginTimer = null;
     this.afkTimer = null;
     this.reconnectTimer = null;
+
+    // Scheduled disconnect / reconnect timers
+    this.scheduledDisconnectTimer = null;
+    this.scheduledDisconnectAt = null;
+    this.scheduledReconnectTimer = null;
+    this.scheduledReconnectAt = null;
+    this.scheduledPause = false;
   }
 
   clearTimers() {
@@ -82,6 +80,22 @@ class MinecraftAfkBot extends EventEmitter {
     }
   }
 
+  clearScheduledDisconnectTimer() {
+    if (this.scheduledDisconnectTimer) {
+      clearTimeout(this.scheduledDisconnectTimer);
+      this.scheduledDisconnectTimer = null;
+    }
+    this.scheduledDisconnectAt = null;
+  }
+
+  clearScheduledReconnectTimer() {
+    if (this.scheduledReconnectTimer) {
+      clearTimeout(this.scheduledReconnectTimer);
+      this.scheduledReconnectTimer = null;
+    }
+    this.scheduledReconnectAt = null;
+  }
+
   connect() {
     const { mcHost, mcPort, mcUsername, mcVersion, mcAuth } = this.config.state;
 
@@ -94,7 +108,10 @@ class MinecraftAfkBot extends EventEmitter {
     }
 
     this.manualDisconnect = false;
+    this.scheduledPause = false;
     this.clearTimers();
+    this.clearScheduledDisconnectTimer();
+    this.clearScheduledReconnectTimer();
 
     if (this.bot) {
       this._destroyCurrentBot();
@@ -138,6 +155,9 @@ class MinecraftAfkBot extends EventEmitter {
       console.log(`[MC] Spawned in ${mcHost}:${mcPort} as ${bot.username}`);
       this.emit('notice', `✅ Joined \`${mcHost}:${mcPort}\` as \`${bot.username}\` (v${mcVersion})`);
       this._runPostJoinSequence(bot);
+      if (this.config.state.autoDisconnectAfterMs > 0) {
+        this._armDisconnectTimer(this.config.state.autoDisconnectAfterMs, false);
+      }
     });
 
     bot.on('message', (jsonMsg, position) => {
@@ -178,9 +198,12 @@ class MinecraftAfkBot extends EventEmitter {
       this.lastDisconnectReason = readable;
       console.log(`[MC] Disconnected: ${readable}`);
 
-      if (this.manualDisconnect) {
+      if (this.scheduledPause) {
         this.state = 'disconnected';
-        this.emit('notice', `⏹ Disconnected manually.`);
+        this.emit('notice', '⏰ Disconnected on schedule.');
+      } else if (this.manualDisconnect) {
+        this.state = 'disconnected';
+        this.emit('notice', '⏹ Disconnected manually.');
       } else {
         this.emit('notice', `🔴 Disconnected: ${readable}`);
         this._scheduleReconnect(readable);
@@ -222,7 +245,7 @@ class MinecraftAfkBot extends EventEmitter {
   }
 
   _scheduleReconnect(reason) {
-    if (!this.config.state.autoReconnect || this.manualDisconnect) {
+    if (!this.config.state.autoReconnect || this.manualDisconnect || this.scheduledPause) {
       this.state = 'disconnected';
       return;
     }
@@ -236,7 +259,7 @@ class MinecraftAfkBot extends EventEmitter {
     this.emit('notice', `🔄 Reconnecting in ${Math.round(delay / 1000)}s (attempt #${this.reconnectAttempts})...`);
 
     this.reconnectTimer = setTimeout(() => {
-      if (this.manualDisconnect) return;
+      if (this.manualDisconnect || this.scheduledPause) return;
       this.connect();
     }, delay);
   }
@@ -261,9 +284,14 @@ class MinecraftAfkBot extends EventEmitter {
     }
   }
 
-  disconnect() {
-    this.manualDisconnect = true;
+  disconnect({ isScheduled = false } = {}) {
+    this.manualDisconnect = !isScheduled;
+    this.scheduledPause = isScheduled;
     this.clearTimers();
+    this.clearScheduledDisconnectTimer();
+    if (!isScheduled) {
+      this.clearScheduledReconnectTimer();
+    }
     this.reconnectAttempts = 0;
     this.state = 'disconnected';
 
@@ -274,7 +302,7 @@ class MinecraftAfkBot extends EventEmitter {
       this.loginSent = false;
       this.afkSent = false;
       try {
-        oldBot.quit('Disconnected by Telegram user');
+        oldBot.quit(isScheduled ? 'Scheduled AFK break' : 'Disconnected by Telegram user');
       } catch {
         try {
           oldBot.end();
@@ -282,11 +310,152 @@ class MinecraftAfkBot extends EventEmitter {
           // ignore
         }
       }
-      this.emit('notice', '⏹ Disconnected from server. Auto-reconnect paused until `/reconnect` or `/connect`.');
+      if (!isScheduled) {
+        this.emit('notice', '⏹ Disconnected from server. Auto-reconnect paused until `/reconnect` or `/connect`.');
+      }
       return true;
     }
 
     return false;
+  }
+
+  _armDisconnectTimer(delayMs, announce = true) {
+    this.clearScheduledDisconnectTimer();
+    if (!delayMs || delayMs <= 0) return;
+
+    this.scheduledDisconnectAt = Date.now() + delayMs;
+    const tz = this.config.state.timezone;
+    console.log(`[Timer] Auto-disconnect scheduled in ${formatDuration(delayMs)} (${formatClockTime(this.scheduledDisconnectAt, tz)})`);
+    if (announce) {
+      this.emit(
+        'notice',
+        `⏱ Scheduled disconnect in \`${formatDuration(delayMs)}\` (${formatClockTime(this.scheduledDisconnectAt, tz)}).`
+      );
+    }
+
+    this.scheduledDisconnectTimer = setTimeout(() => {
+      this.scheduledDisconnectTimer = null;
+      this.scheduledDisconnectAt = null;
+      console.log('[Timer] Auto-disconnect timer triggered.');
+      const hadBot = this.disconnect({ isScheduled: true });
+      const { autoReconnectAfterMs, autoReconnectAt, timerLoop } = this.config.state;
+
+      if (hadBot) {
+        this.emit('notice', '⏰ Disconnect timer finished — disconnected from server.');
+      }
+
+      if (autoReconnectAfterMs > 0) {
+        this.scheduleOneShotReconnect({ delayMs: autoReconnectAfterMs, announce: true });
+      } else if (autoReconnectAt) {
+        const parsed = parseTimeOfDay(autoReconnectAt);
+        if (parsed) {
+          const waitMs = getMsUntilTimeOfDay(parsed, tz);
+          this.scheduleOneShotReconnect({ delayMs: waitMs, announce: true });
+        }
+      }
+
+      if (!timerLoop) {
+        this.config.update({
+          autoDisconnectAfterMs: 0,
+          autoReconnectAfterMs: 0,
+          autoReconnectAt: '',
+        });
+      }
+    }, delayMs);
+  }
+
+  scheduleOneShotReconnect({ delayMs, announce = true }) {
+    this.clearScheduledReconnectTimer();
+    if (!delayMs || delayMs <= 0) return false;
+
+    this.scheduledReconnectAt = Date.now() + delayMs;
+    const tz = this.config.state.timezone;
+    console.log(`[Timer] Auto-reconnect scheduled in ${formatDuration(delayMs)} (${formatClockTime(this.scheduledReconnectAt, tz)})`);
+    if (announce) {
+      this.emit(
+        'notice',
+        `🔁 Will reconnect in \`${formatDuration(delayMs)}\` (${formatClockTime(this.scheduledReconnectAt, tz)}).`
+      );
+    }
+
+    this.scheduledReconnectTimer = setTimeout(() => {
+      this.scheduledReconnectTimer = null;
+      this.scheduledReconnectAt = null;
+      console.log('[Timer] Scheduled reconnect timer triggered.');
+      this.emit('notice', '⏰ Reconnect timer reached — rejoining server...');
+      this.reconnect();
+    }, delayMs);
+    return true;
+  }
+
+  setSchedule({ disconnectAfterMs, reconnectAfterMs = 0, reconnectAt = '', loop }) {
+    const patch = {
+      autoDisconnectAfterMs: disconnectAfterMs || 0,
+      autoReconnectAfterMs: reconnectAfterMs || 0,
+      autoReconnectAt: reconnectAt || '',
+    };
+    if (loop !== undefined) {
+      patch.timerLoop = Boolean(loop);
+    }
+    this.config.update(patch);
+
+    this.clearScheduledDisconnectTimer();
+    this.clearScheduledReconnectTimer();
+
+    if (disconnectAfterMs > 0) {
+      if (this.isConnected()) {
+        this._armDisconnectTimer(disconnectAfterMs, false);
+      }
+    } else if (reconnectAfterMs > 0) {
+      this.scheduleOneShotReconnect({ delayMs: reconnectAfterMs, announce: false });
+    } else if (reconnectAt) {
+      const parsed = parseTimeOfDay(reconnectAt);
+      if (parsed) {
+        const waitMs = getMsUntilTimeOfDay(parsed, this.config.state.timezone);
+        this.scheduleOneShotReconnect({ delayMs: waitMs, announce: false });
+      }
+    }
+    return this.getTimerStatus();
+  }
+
+  clearSchedule() {
+    this.clearScheduledDisconnectTimer();
+    this.clearScheduledReconnectTimer();
+    this.scheduledPause = false;
+    this.config.update({
+      autoDisconnectAfterMs: 0,
+      autoReconnectAfterMs: 0,
+      autoReconnectAt: '',
+    });
+    return this.getTimerStatus();
+  }
+
+  getTimerStatus() {
+    const now = Date.now();
+    const { autoDisconnectAfterMs, autoReconnectAfterMs, autoReconnectAt, timerLoop, timezone } = this.config.state;
+    return {
+      disconnectAfter: autoDisconnectAfterMs > 0 ? formatDuration(autoDisconnectAfterMs) : null,
+      reconnectAfter: autoReconnectAfterMs > 0 ? formatDuration(autoReconnectAfterMs) : null,
+      reconnectAt: autoReconnectAt || null,
+      loop: Boolean(timerLoop),
+      timezone,
+      nextDisconnectIn:
+        this.scheduledDisconnectAt && this.scheduledDisconnectAt > now
+          ? formatDuration(this.scheduledDisconnectAt - now)
+          : null,
+      nextDisconnectAt:
+        this.scheduledDisconnectAt && this.scheduledDisconnectAt > now
+          ? formatClockTime(this.scheduledDisconnectAt, timezone)
+          : null,
+      nextReconnectIn:
+        this.scheduledReconnectAt && this.scheduledReconnectAt > now
+          ? formatDuration(this.scheduledReconnectAt - now)
+          : null,
+      nextReconnectAt:
+        this.scheduledReconnectAt && this.scheduledReconnectAt > now
+          ? formatClockTime(this.scheduledReconnectAt, timezone)
+          : null,
+    };
   }
 
   reconnect() {
@@ -407,6 +576,7 @@ class MinecraftAfkBot extends EventEmitter {
       chatForwarding,
       passwordConfigured: this.config.hasLoginPassword(),
       playerCount: connected ? this.getPlayers().length : 0,
+      timer: this.getTimerStatus(),
       lastError: this.lastError,
       lastDisconnectReason: this.lastDisconnectReason,
     };

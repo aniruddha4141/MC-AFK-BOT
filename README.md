@@ -25,6 +25,7 @@ A lightweight Node.js bot using [Mineflayer](https://github.com/PrismarineJS/min
 | `/afk` | Send `/afk` command to the server |
 | `/cmd <command>` | Run any Minecraft command (e.g. `/cmd home`, `/cmd list`) |
 | `/screenshot` | Capture a 3D POV PNG screenshot of what the bot sees (alias: `/screenshop`) |
+| `/timer` | Set auto disconnect/reconnect timers (e.g. `/timer 3h 30m`, `/timer 3h at 06:00`, `/timer off`) |
 | `/players` | List online players |
 | `/chat on\|off` | Toggle forwarding server chat to Telegram |
 | `/reconnect` | Reconnect immediately |

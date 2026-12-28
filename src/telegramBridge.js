@@ -1,5 +1,13 @@
 const { Bot, InputFile } = require('grammy');
 const { parseHostPort } = require('./config');
+const {
+  parseDuration,
+  parseTimeOfDay,
+  getMsUntilTimeOfDay,
+  isValidTimeZone,
+  formatDuration,
+  formatClockTime,
+} = require('./timerUtils');
 
 function splitLongText(text, maxLen = 3800) {
   if (text.length <= maxLen) return [text];
@@ -137,6 +145,8 @@ class TelegramBridge {
           '/login `[password]` - Send `/login` to server',
           '/afk - Send `/afk` command to server',
           '/cmd `<command>` - Run a Minecraft command (e.g. `/cmd home`)',
+          '/screenshot - Send a POV screenshot of what the bot sees (alias: /screenshop)',
+          '/timer - Set auto disconnect/reconnect timer (e.g. `/timer 3h 30m`)',
           '/players - List online players',
           '/chat `on|off` - Toggle server chat forwarding',
           '/reconnect - Reconnect immediately',
@@ -166,6 +176,20 @@ class TelegramBridge {
         lines.push(`Health: ${s.health ?? '?'} | Food: ${s.food ?? '?'} | Players: ${s.playerCount}`);
         if (s.position) {
           lines.push(`Position: \`${s.position.x}, ${s.position.y}, ${s.position.z}\``);
+        }
+      }
+      if (s.timer) {
+        if (s.timer.nextDisconnectIn) {
+          lines.push(`⏱ Next Disconnect: \`${s.timer.nextDisconnectIn}\` (${s.timer.nextDisconnectAt})`);
+        } else if (s.timer.disconnectAfter) {
+          lines.push(`⏱ Disconnect Rule: after \`${s.timer.disconnectAfter}\` (${s.timer.loop ? 'loop' : 'once'})`);
+        }
+        if (s.timer.nextReconnectIn) {
+          lines.push(`🔁 Next Reconnect: \`${s.timer.nextReconnectIn}\` (${s.timer.nextReconnectAt})`);
+        } else if (s.timer.reconnectAfter) {
+          lines.push(`🔁 Reconnect Rule: after \`${s.timer.reconnectAfter}\``);
+        } else if (s.timer.reconnectAt) {
+          lines.push(`🔁 Reconnect Rule: at \`${s.timer.reconnectAt}\` (${s.timer.timezone})`);
         }
       }
       if (s.lastDisconnectReason) {
@@ -306,6 +330,158 @@ class TelegramBridge {
       await ctx.replyWithPhoto(new InputFile(result.buffer, 'bot-pov.png'), {
         caption: result.caption,
       });
+    });
+
+    bot.command('timer', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const rawArgs = (ctx.match || '').trim();
+      const args = rawArgs.split(/\s+/).filter(Boolean);
+
+      const formatSummary = (t) => {
+        const lines = ['⏱ *Disconnect / Reconnect Timer*'];
+        lines.push(`Disconnect after: \`${t.disconnectAfter || 'OFF'}\``);
+        if (t.reconnectAfter) {
+          lines.push(`Reconnect after: \`${t.reconnectAfter}\``);
+        } else if (t.reconnectAt) {
+          lines.push(`Reconnect at: \`${t.reconnectAt}\` (${t.timezone})`);
+        } else {
+          lines.push('Reconnect: `OFF`');
+        }
+        lines.push(`Repeat loop: *${t.loop ? 'ON' : 'OFF'}* | Timezone: \`${t.timezone}\``);
+        if (t.nextDisconnectIn) {
+          lines.push(`Next disconnect: \`${t.nextDisconnectIn}\` (${t.nextDisconnectAt})`);
+        }
+        if (t.nextReconnectIn) {
+          lines.push(`Next reconnect: \`${t.nextReconnectIn}\` (${t.nextReconnectAt})`);
+        }
+        return lines;
+      };
+
+      if (args.length === 0) {
+        const t = this.mcBot.getTimerStatus();
+        const lines = formatSummary(t);
+        lines.push(
+          '',
+          '*Examples:*',
+          '`/timer 3h` — disconnect after 3h',
+          '`/timer 3h 30m` — disconnect after 3h, wait 30m, reconnect',
+          '`/timer 3h at 06:00` — disconnect after 3h, reconnect at 06:00',
+          '`/timer 3h 10:30pm` — disconnect after 3h, reconnect at 10:30 PM',
+          '`/timer reconnect 15m` — reconnect in 15m',
+          '`/timer reconnect at 07:00` — reconnect at 07:00',
+          '`/timer loop on|off` — toggle repeating cycle',
+          '`/timer tz Asia/Kolkata` — set timezone',
+          '`/timer off` — cancel all timers'
+        );
+        await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown' });
+        return;
+      }
+
+      const sub = args[0].toLowerCase();
+
+      if (['off', 'cancel', 'clear', 'stop'].includes(sub)) {
+        this.mcBot.clearSchedule();
+        await ctx.reply('✅ All scheduled disconnect/reconnect timers cleared.');
+        return;
+      }
+
+      if (sub === 'loop') {
+        const val = (args[1] || '').toLowerCase();
+        if (val !== 'on' && val !== 'off') {
+          await ctx.reply('Usage: `/timer loop on` or `/timer loop off`', { parse_mode: 'Markdown' });
+          return;
+        }
+        this.config.update({ timerLoop: val === 'on' });
+        await ctx.reply(`✅ Timer loop turned *${val.toUpperCase()}*.`, { parse_mode: 'Markdown' });
+        return;
+      }
+
+      if (sub === 'tz' || sub === 'timezone') {
+        const tz = args[1];
+        if (!tz || !isValidTimeZone(tz)) {
+          await ctx.reply('Usage: `/timer tz Asia/Kolkata` (must be a valid IANA timezone).', {
+            parse_mode: 'Markdown',
+          });
+          return;
+        }
+        this.config.update({ timezone: tz });
+        await ctx.reply(`✅ Timer timezone set to \`${tz}\`.`, { parse_mode: 'Markdown' });
+        return;
+      }
+
+      if (sub === 'reconnect') {
+        const rest = args.slice(1).join(' ').trim();
+        if (!rest) {
+          await ctx.reply('Usage: `/timer reconnect 30m` or `/timer reconnect at 06:00`', { parse_mode: 'Markdown' });
+          return;
+        }
+        const dur = parseDuration(rest);
+        if (dur !== null && dur > 0) {
+          this.mcBot.scheduleOneShotReconnect({ delayMs: dur, announce: false });
+          const target = formatClockTime(Date.now() + dur, this.config.state.timezone);
+          await ctx.reply(`🔁 Scheduled reconnect in \`${formatDuration(dur)}\` (${target}).`, { parse_mode: 'Markdown' });
+          return;
+        }
+        const clock = parseTimeOfDay(rest);
+        if (clock) {
+          const waitMs = getMsUntilTimeOfDay(clock, this.config.state.timezone);
+          this.mcBot.scheduleOneShotReconnect({ delayMs: waitMs, announce: false });
+          const target = formatClockTime(Date.now() + waitMs, this.config.state.timezone);
+          await ctx.reply(
+            `🔁 Scheduled reconnect at \`${clock.label}\` (${this.config.state.timezone}) — in \`${formatDuration(waitMs)}\` (${target}).`,
+            { parse_mode: 'Markdown' }
+          );
+          return;
+        }
+        await ctx.reply('Could not parse reconnect time. Try `30m`, `1h30m`, `at 06:00`, or `10:30pm`.', {
+          parse_mode: 'Markdown',
+        });
+        return;
+      }
+
+      // Parse: /timer <disconnectAfter> [reconnectAfter | at HH:MM | HH:MMam/pm]
+      const disconnectMs = parseDuration(args[0]);
+      if (disconnectMs === null || disconnectMs <= 0) {
+        await ctx.reply(
+          'Invalid duration. Try:\n`/timer 3h`\n`/timer 3h 30m`\n`/timer 3h at 06:00`\n`/timer off`',
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+
+      let reconnectAfterMs = 0;
+      let reconnectAt = '';
+      const rest = args.slice(1).join(' ').trim();
+
+      if (rest) {
+        const recDur = parseDuration(rest);
+        if (recDur !== null && recDur >= 0) {
+          reconnectAfterMs = recDur;
+        } else {
+          const recClock = parseTimeOfDay(rest);
+          if (recClock) {
+            reconnectAt = recClock.label;
+          } else {
+            await ctx.reply(
+              'Could not parse reconnect time. Try `30m`, `1h`, `at 06:00`, or `10:30pm`.',
+              { parse_mode: 'Markdown' }
+            );
+            return;
+          }
+        }
+      }
+
+      const t = this.mcBot.setSchedule({
+        disconnectAfterMs: disconnectMs,
+        reconnectAfterMs,
+        reconnectAt,
+      });
+
+      const lines = ['✅ *Timer updated!*', ...formatSummary(t)];
+      if (!this.mcBot.isConnected()) {
+        lines.push('\nℹ️ Countdown will start as soon as the bot joins the server.');
+      }
+      await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown' });
     });
 
     bot.command('players', async (ctx) => {
