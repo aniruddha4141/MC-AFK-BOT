@@ -19,6 +19,32 @@ function toInt(value, defaultValue) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : defaultValue;
 }
 
+function parseHostPort(rawHost, fallbackPort = 25565) {
+  const input = String(rawHost || '').trim();
+  if (!input) return { host: '', port: fallbackPort };
+
+  // Bracketed IPv6: [2001:db8::1]:25565
+  const ipv6Match = input.match(/^\[([^\]]+)\](?::(\d+))?$/);
+  if (ipv6Match) {
+    const port = ipv6Match[2] ? Number.parseInt(ipv6Match[2], 10) : fallbackPort;
+    return { host: ipv6Match[1].trim(), port: port > 0 && port <= 65535 ? port : fallbackPort };
+  }
+
+  // Standard host:port (single colon)
+  const colonIdx = input.lastIndexOf(':');
+  if (colonIdx > 0 && input.indexOf(':') === colonIdx) {
+    const maybePort = input.slice(colonIdx + 1).trim();
+    if (/^\d+$/.test(maybePort)) {
+      const parsedPort = Number.parseInt(maybePort, 10);
+      if (parsedPort > 0 && parsedPort <= 65535) {
+        return { host: input.slice(0, colonIdx).trim(), port: parsedPort };
+      }
+    }
+  }
+
+  return { host: input, port: fallbackPort };
+}
+
 function loadSavedState() {
   try {
     if (!fs.existsSync(STATE_FILE)) return {};
@@ -65,10 +91,14 @@ function createConfig() {
   const envPassword = process.env.MC_LOGIN_PASSWORD || '';
   const envAllowedChatId = (process.env.TELEGRAM_ALLOWED_CHAT_ID || '').trim();
 
+  const rawHost = envHost || saved.mcHost || '';
+  const fallbackPort = envPort > 0 ? envPort : saved.mcPort || 25565;
+  const parsed = parseHostPort(rawHost, fallbackPort);
+
   const state = {
     // Minecraft connection settings
-    mcHost: envHost || saved.mcHost || '',
-    mcPort: envPort > 0 ? envPort : saved.mcPort || 25565,
+    mcHost: parsed.host,
+    mcPort: parsed.port,
     mcUsername: envUsername || saved.mcUsername || '',
     mcVersion: envVersion || saved.mcVersion || '1.20.1',
     mcAuth: (process.env.MC_AUTH || 'offline').trim().toLowerCase(),
@@ -115,4 +145,4 @@ function createConfig() {
   };
 }
 
-module.exports = { createConfig };
+module.exports = { createConfig, parseHostPort };

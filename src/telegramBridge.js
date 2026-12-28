@@ -1,4 +1,5 @@
 const { Bot } = require('grammy');
+const { parseHostPort } = require('./config');
 
 function splitLongText(text, maxLen = 3800) {
   if (text.length <= maxLen) return [text];
@@ -191,13 +192,13 @@ class TelegramBridge {
         return;
       }
 
-      const patch = { mcHost: args[0] };
+      const parsed = parseHostPort(args[0], 25565);
+      const patch = { mcHost: parsed.host, mcPort: parsed.port };
       if (args[1]) {
         if (/^\d+$/.test(args[1])) {
           patch.mcPort = Number.parseInt(args[1], 10);
           if (args[2]) patch.mcUsername = args[2];
         } else {
-          patch.mcPort = 25565;
           patch.mcUsername = args[1];
         }
       }
