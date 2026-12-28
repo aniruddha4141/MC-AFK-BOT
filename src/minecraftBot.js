@@ -1,5 +1,6 @@
 const EventEmitter = require('events');
 const mineflayer = require('mineflayer');
+const { renderBotScreenshot } = require('./screenshotRenderer');
 
 function formatReason(reason) {
   if (!reason) return 'Unknown reason';
@@ -139,12 +140,15 @@ class MinecraftAfkBot extends EventEmitter {
       this._runPostJoinSequence(bot);
     });
 
-    bot.on('messagestr', (message) => {
+    bot.on('message', (jsonMsg, position) => {
       if (this.bot !== bot) return;
-      const clean = String(message || '').replace(/§[0-9a-fk-or]/gi, '').trim();
-      if (!clean) return;
-      console.log(`[MC Chat] ${clean}`);
-      this.emit('chat', clean);
+      // Forward every chat & system message verbatim; skip repeating action-bar ticks (game_info)
+      if (position === 'game_info') return;
+      const raw = typeof jsonMsg.toString === 'function' ? jsonMsg.toString() : String(jsonMsg || '');
+      const text = raw.replace(/§[0-9a-fk-or]/gi, '');
+      if (!text.trim()) return;
+      console.log(`[MC Chat] ${text}`);
+      this.emit('chat', text);
     });
 
     bot.on('kicked', (reason) => {
@@ -347,6 +351,27 @@ class MinecraftAfkBot extends EventEmitter {
       return true;
     }
     return false;
+  }
+
+  captureScreenshot() {
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Bot is not connected to the server yet.' };
+    }
+    const { mcHost, mcPort, mcUsername } = this.config.state;
+    const server = mcHost ? `${mcHost}:${mcPort}` : '';
+    try {
+      const buffer = renderBotScreenshot(this.bot, {
+        username: this.bot.username || mcUsername || 'BOT',
+        server,
+      });
+      const pos = this.bot.entity && this.bot.entity.position;
+      const coords = pos ? `${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}` : 'unknown';
+      const caption = `📸 POV of ${this.bot.username || mcUsername}\n📍 XYZ: ${coords} | HP: ${Math.round(this.bot.health ?? 0)} | Food: ${Math.round(this.bot.food ?? 0)}`;
+      return { ok: true, buffer, caption };
+    } catch (err) {
+      console.error('[MC] Screenshot render error:', err.message);
+      return { ok: false, error: `Failed to render screenshot: ${err.message}` };
+    }
   }
 
   getPlayers() {

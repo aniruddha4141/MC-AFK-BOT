@@ -1,4 +1,4 @@
-const { Bot } = require('grammy');
+const { Bot, InputFile } = require('grammy');
 const { parseHostPort } = require('./config');
 
 function splitLongText(text, maxLen = 3800) {
@@ -296,6 +296,18 @@ class TelegramBridge {
       }
     });
 
+    bot.command(['screenshot', 'screenshop'], async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const result = this.mcBot.captureScreenshot();
+      if (!result.ok) {
+        await ctx.reply(`⚠️ ${result.error}`);
+        return;
+      }
+      await ctx.replyWithPhoto(new InputFile(result.buffer, 'bot-pov.png'), {
+        caption: result.caption,
+      });
+    });
+
     bot.command('players', async (ctx) => {
       if (!this._checkAuth(ctx)) return;
       if (!this.mcBot.isConnected()) {
@@ -361,8 +373,8 @@ class TelegramBridge {
       if (!this.config.state.chatForwarding) return;
       if (!this.getAuthorizedChatId()) return;
       this.chatQueue.push(line);
-      if (this.chatQueue.length > 200) {
-        this.chatQueue.splice(0, this.chatQueue.length - 200);
+      if (this.chatQueue.length > 1000) {
+        this.chatQueue.splice(0, this.chatQueue.length - 1000);
       }
     });
   }
@@ -392,17 +404,22 @@ class TelegramBridge {
     }
 
     this.sending = true;
-    const batch = this.chatQueue.splice(0, 30);
+    const batch = this.chatQueue.splice(0, 40);
     const combined = batch.join('\n');
     const chunks = splitLongText(combined);
 
+    let sentAll = true;
     try {
       for (const chunk of chunks) {
         await this.bot.api.sendMessage(chatId, chunk);
       }
     } catch (err) {
-      console.error('[Telegram] Failed to forward chat batch:', err.message);
+      sentAll = false;
+      console.error('[Telegram] Failed to forward chat batch (will retry):', err.message);
     } finally {
+      if (!sentAll) {
+        this.chatQueue.unshift(...batch);
+      }
       this.sending = false;
     }
   }

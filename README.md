@@ -24,6 +24,7 @@ A lightweight Node.js bot using [Mineflayer](https://github.com/PrismarineJS/min
 | `/login [password]` | Manually send `/login` to the server |
 | `/afk` | Send `/afk` command to the server |
 | `/cmd <command>` | Run any Minecraft command (e.g. `/cmd home`, `/cmd list`) |
+| `/screenshot` | Capture a 3D POV PNG screenshot of what the bot sees (alias: `/screenshop`) |
 | `/players` | List online players |
 | `/chat on\|off` | Toggle forwarding server chat to Telegram |
 | `/reconnect` | Reconnect immediately |
