@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: mc-afk-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # Render will prompt you to fill these in directly during setup:
+      - key: MC_HOST
+        sync: false
+      - key: MC_USERNAME
+        sync: false
+      - key: MC_LOGIN_PASSWORD
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ALLOWED_CHAT_ID
+        sync: false
+
+      # Pre-filled defaults (you can change them later in Render):
+      - key: MC_PORT
+        value: "25565"
+      - key: MC_VERSION
+        value: "1.20.1"
+      - key: MC_AUTH
+        value: "offline"
+      - key: LOGIN_DELAY_MS
+        value: "2500"
+      - key: AFK_COMMAND
+        value: "/afk"
+      - key: AFK_DELAY_MS
+        value: "2500"
+      - key: AUTO_AFK
+        value: "true"
+      - key: AUTO_RECONNECT
+        value: "true"
+      - key: CHAT_FORWARDING
+        value: "true"
+      - key: TELEGRAM_AUTO_PAIR
+        value: "false"
+      - key: PORT
+        value: "8080"

@@ -69,5 +69,12 @@ On a **billed** GCP project (BYOP), you can keep 1 instance always alive:
 
 *(Note: Free Starter Tier Cloud Run scales to zero when no HTTP requests arrive, so it will disconnect the bot after inactivity.)*
 
-### Option 3: Other Always-On Hosts (Docker Ready)
+### Option 3: Render Free Web Service (No Card + Auto Prompt for Credentials)
+This repo includes both:
+- **`render.yaml`** (Render Blueprint): In Render, click **New + → Blueprint**, select this repo, and Render will automatically prompt you to enter `MC_HOST`, `MC_USERNAME`, `MC_LOGIN_PASSWORD`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_ALLOWED_CHAT_ID` during setup — while pre-filling defaults like `MC_VERSION=1.20.1`, `MC_PORT=25565`, `AUTO_AFK=true`, and `AUTO_RECONNECT=true`.
+- **`.env.example`**: If you create a standard Web Service instead, click **Environment → Add from .env** in Render and paste the contents of `.env.example` with your values filled in.
+
+Pair it with a free cron/uptime pinger (e.g. **cron-job.org** or **UptimeRobot**) sending `GET https://<your-service>.onrender.com/health` every 5–10 minutes to help prevent idle sleep.
+
+### Option 4: Other Always-On Hosts (Docker Ready)
 This repo includes a production `Dockerfile`, so you can deploy directly to any Docker host (Railway, Fly.io, Render Background Worker, or any VPS) and set the environment variables from `.env.example`.
