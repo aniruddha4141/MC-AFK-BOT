@@ -23,6 +23,38 @@ function splitLongText(text, maxLen = 3800) {
   return chunks;
 }
 
+function escapeRegex(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isPrivateMessage(text) {
+  if (!text) return false;
+  return (
+    /\bwhispers to you:/i.test(text) ||
+    /^\[[^\]]+\s*->\s*(me|you)\]/i.test(text) ||
+    /^\(?from\s+[^:)]+[:)]/i.test(text) ||
+    /^\[(pm|dm|whisper|msg|private)\]/i.test(text)
+  );
+}
+
+function isUsernameMention(text, username) {
+  const name = String(username || '').trim();
+  if (!name || !text) return false;
+
+  // Skip the bot's own normal chat line (e.g. "<BotName> hello")
+  const ownChatPrefix = new RegExp(`^<${escapeRegex(name)}>\\s`, 'i');
+  if (ownChatPrefix.test(text.trim())) return false;
+
+  const pattern = new RegExp(`(^|[^a-zA-Z0-9_])${escapeRegex(name)}([^a-zA-Z0-9_]|$)`, 'i');
+  return pattern.test(text);
+}
+
+function classifyImportantMessage(text, username) {
+  if (isPrivateMessage(text)) return 'private';
+  if (isUsernameMention(text, username)) return 'mention';
+  return null;
+}
+
 class TelegramBridge {
   constructor({ config, mcBot }) {
     this.config = config;
@@ -609,10 +641,13 @@ class TelegramBridge {
         await ctx.reply('✅ Server chat forwarding turned *ON*.', { parse_mode: 'Markdown' });
       } else if (arg === 'off') {
         this.config.update({ chatForwarding: false });
-        await ctx.reply('🔇 Server chat forwarding turned *OFF*.', { parse_mode: 'Markdown' });
+        await ctx.reply(
+          '🔇 Server chat forwarding turned *OFF*.\n📩 Private messages (`/msg`) and username mentions will still be forwarded.',
+          { parse_mode: 'Markdown' }
+        );
       } else {
         await ctx.reply(
-          `Chat forwarding is currently *${this.config.state.chatForwarding ? 'ON' : 'OFF'}*.\nUse \`/chat on\` or \`/chat off\`.`,
+          `Chat forwarding is currently *${this.config.state.chatForwarding ? 'ON' : 'OFF'}*.\n📩 Private messages and username mentions are *always* forwarded.\nUse \`/chat on\` or \`/chat off\`.`,
           { parse_mode: 'Markdown' }
         );
       }
@@ -649,9 +684,25 @@ class TelegramBridge {
     });
 
     this.mcBot.on('chat', (line) => {
-      if (!this.config.state.chatForwarding) return;
       if (!this.getAuthorizedChatId()) return;
-      this.chatQueue.push(line);
+
+      if (this.config.state.chatForwarding) {
+        this.chatQueue.push(line);
+        if (this.chatQueue.length > 1000) {
+          this.chatQueue.splice(0, this.chatQueue.length - 1000);
+        }
+        return;
+      }
+
+      // Even when /chat is OFF, always forward private messages and bot username mentions
+      const activeUsername =
+        (this.mcBot.bot && this.mcBot.bot.username) || this.config.state.mcUsername || '';
+      const kind = classifyImportantMessage(line, activeUsername);
+      if (kind === 'private') {
+        this.chatQueue.push(`📩 [PM] ${line}`);
+      } else if (kind === 'mention') {
+        this.chatQueue.push(`🔔 [Mention] ${line}`);
+      }
       if (this.chatQueue.length > 1000) {
         this.chatQueue.splice(0, this.chatQueue.length - 1000);
       }
@@ -704,4 +755,4 @@ class TelegramBridge {
   }
 }
 
-module.exports = { TelegramBridge };
+module.exports = { TelegramBridge, classifyImportantMessage };

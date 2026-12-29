@@ -30,7 +30,7 @@ A lightweight Node.js bot using [Mineflayer](https://github.com/PrismarineJS/min
 | `/eat` | Eat a safe food item from inventory right now |
 | `/armor [auto on\|off]` | Equip best armor from inventory & view equipped slots |
 | `/players` | List online players |
-| `/chat on\|off` | Toggle forwarding server chat to Telegram |
+| `/chat on\|off` | Toggle full server chat forwarding (mentions & `/msg` private messages always forward) |
 | `/reconnect` | Reconnect immediately |
 | `/disconnect` | Disconnect and pause auto-reconnect |
 | *plain text (no `/`)* | Sent directly to Minecraft chat as your bot username |
