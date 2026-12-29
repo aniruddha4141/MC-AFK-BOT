@@ -164,6 +164,31 @@ async function equipBestArmor(bot) {
   return { equipped: equippedChanges, current: getEquippedArmor(bot) };
 }
 
+const WEAPON_RANK = [
+  'netherite_sword',
+  'diamond_sword',
+  'netherite_axe',
+  'iron_sword',
+  'diamond_axe',
+  'stone_sword',
+  'iron_axe',
+  'golden_sword',
+  'wooden_sword',
+  'stone_axe',
+  'wooden_axe',
+  'golden_axe',
+];
+
+function pickBestWeapon(bot) {
+  if (!bot || !bot.inventory) return null;
+  const items = bot.inventory.items();
+  for (const name of WEAPON_RANK) {
+    const found = items.find((i) => i.name === name);
+    if (found) return found;
+  }
+  return null;
+}
+
 module.exports = {
   UNSAFE_FOODS,
   ARMOR_SLOTS,
@@ -172,4 +197,5 @@ module.exports = {
   getArmorInfo,
   getEquippedArmor,
   equipBestArmor,
+  pickBestWeapon,
 };

@@ -1,4 +1,5 @@
 const { Bot, InputFile } = require('grammy');
+const { Vec3 } = require('vec3');
 const { parseHostPort } = require('./config');
 const {
   parseDuration,
@@ -8,6 +9,7 @@ const {
   formatDuration,
   formatClockTime,
 } = require('./timerUtils');
+const { normalizeBounds, formatClaimReport } = require('./claimGuard');
 
 function splitLongText(text, maxLen = 3800) {
   if (text.length <= maxLen) return [text];
@@ -56,9 +58,10 @@ function classifyImportantMessage(text, username) {
 }
 
 class TelegramBridge {
-  constructor({ config, mcBot }) {
+  constructor({ config, mcBot, auth }) {
     this.config = config;
     this.mcBot = mcBot;
+    this.auth = auth;
     this.bot = null;
     this.chatQueue = [];
     this.flushTimer = null;
@@ -182,6 +185,11 @@ class TelegramBridge {
           '/autoeat `[on|off|1-19]` - Auto-eat food from inventory & set threshold',
           '/eat - Eat safe food from inventory right now',
           '/armor `[auto on|off]` - Equip best armor from inventory & view slots',
+          '/build - Survival `.litematic` builder (`start`, `materials`, `status`, `pause`, `resume`, `stop`, `cleanup`)',
+          '/otp - Get a 6-digit OTP to log in to the Web Builder Studio (alias: /web)',
+          '/claim `<x1> <z1> <x2> <z2>` | `check` | `clear` - Set land claim bounds',
+          '/bypassclaim `on|off` - Allow building on free/unclaimed land',
+          '/defense `on|off` - Toggle self-defense against mobs & players who hit the bot',
           '/players - List online players',
           '/chat `on|off` - Toggle server chat forwarding',
           '/reconnect - Reconnect immediately',
@@ -206,7 +214,7 @@ class TelegramBridge {
         `Sent /login: ${s.loginSent ? '✅' : '—'} | Sent /afk: ${s.afkSent ? '✅' : '—'}`,
         `Auto-AFK: ${s.autoAfk ? 'ON' : 'OFF'} | Auto-Reconnect: ${s.autoReconnect ? 'ON' : 'OFF'}`,
         `Auto-Eat: ${s.autoEat ? `ON (≤${s.autoEatThreshold})` : 'OFF'} | Auto-Armor: ${s.autoArmor ? 'ON' : 'OFF'}`,
-        `Chat Forwarding: ${s.chatForwarding ? 'ON' : 'OFF'}`,
+        `Auto-Defense: ${s.autoDefense ? 'ON' : 'OFF'} | Chat Forwarding: ${s.chatForwarding ? 'ON' : 'OFF'}`,
       ];
       if (s.connected) {
         lines.push(`Health: ${s.health ?? '?'} | Food: ${s.food ?? '?'} | Players: ${s.playerCount}`);
@@ -664,6 +672,251 @@ class TelegramBridge {
     bot.command('reconnect', async (ctx) => {
       if (!this._checkAuth(ctx)) return;
       this.mcBot.reconnect();
+    });
+
+    bot.command('build', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const args = (ctx.match || '').trim().split(/\s+/).filter(Boolean);
+      const sub = (args[0] || 'status').toLowerCase();
+      const builder = this.mcBot.builder;
+
+      if (sub === 'materials' || sub === 'mats') {
+        await ctx.reply(builder.getMaterialsText(30), { parse_mode: 'Markdown' });
+        return;
+      }
+
+      if (sub === 'start') {
+        let origin = null;
+        if (args.length >= 4 && args.slice(1, 4).every((n) => /^-?\d+$/.test(n))) {
+          origin = new Vec3(
+            Number.parseInt(args[1], 10),
+            Number.parseInt(args[2], 10),
+            Number.parseInt(args[3], 10)
+          );
+        }
+        const res = await builder.start(origin);
+        if (!res.ok) {
+          await ctx.reply(`⚠️ ${res.error}`, { parse_mode: 'Markdown' });
+        }
+        return;
+      }
+
+      if (sub === 'pause') {
+        const res = builder.pause();
+        if (!res.ok) await ctx.reply(`⚠️ ${res.error}`);
+        return;
+      }
+
+      if (sub === 'resume') {
+        const res = await builder.resume();
+        if (!res.ok) await ctx.reply(`⚠️ ${res.error}`);
+        return;
+      }
+
+      if (sub === 'stop' || sub === 'cancel') {
+        const res = builder.stop();
+        if (!res.ok) await ctx.reply(`⚠️ ${res.error}`);
+        return;
+      }
+
+      if (sub === 'cleanup' || sub === 'scaffolds') {
+        const res = await builder.cleanupScaffolds();
+        if (!res.ok) {
+          await ctx.reply(`⚠️ ${res.error}`);
+        } else {
+          await ctx.reply(`🧹 Removed **${res.removed}** temporary scaffold(s) (remaining: ${res.remaining}).`, {
+            parse_mode: 'Markdown',
+          });
+        }
+        return;
+      }
+
+      // Default: /build or /build status
+      const st = builder.getStatus();
+      if (!st.loaded) {
+        await ctx.reply(
+          [
+            '🏗 *No `.litematic` loaded yet.*',
+            '',
+            'Send any `.litematic` file directly to this Telegram chat to load it and see the required materials list.',
+            '',
+            '*Commands:* `/build start [x y z]`, `/build materials`, `/build status`, `/build pause`, `/build resume`, `/build stop`, `/build cleanup`',
+          ].join('\n'),
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+      const lines = [
+        `🏗 *Build Status:* \`${st.state.toUpperCase()}\` (phase: \`${st.phase}\`)`,
+        `Schematic: \`${st.name}\``,
+        `Size: \`${st.size.x}×${st.size.y}×${st.size.z}\``,
+        `Progress: **${st.progressPct}%** (${st.processed}/${st.totalBlocks})`,
+        `Placed: **${st.placedCount}** | Skipped: **${st.skippedCount}** | Scaffolds: **${st.activeScaffolds}**`,
+      ];
+      if (st.origin) {
+        lines.push(`Origin: \`${st.origin.x}, ${st.origin.y}, ${st.origin.z}\``);
+      }
+      if (st.elapsed) {
+        lines.push(`Elapsed: \`${st.elapsed}\``);
+      }
+      lines.push('', 'Commands: `/build start [x y z]`, `/build materials`, `/build pause`, `/build resume`, `/build stop`, `/build cleanup`');
+      await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown' });
+    });
+
+    bot.command(['otp', 'web', 'loginweb'], async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      if (!this.auth) {
+        await ctx.reply('⚠️ Web OTP manager is not enabled.');
+        return;
+      }
+      const { code, expiresInSec } = this.auth.generateOtp();
+      await ctx.reply(
+        [
+          `🔐 *Web Studio Login OTP:* \`${code}\``,
+          `Expires in **${Math.round(expiresInSec / 60)} minutes** (single use).`,
+          'Enter this code on your bot website URL to open the 2D/3D Builder Studio.',
+        ].join('\n'),
+        { parse_mode: 'Markdown' }
+      );
+    });
+
+    bot.command('claim', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const args = (ctx.match || '').trim().split(/\s+/).filter(Boolean);
+      const sub = (args[0] || '').toLowerCase();
+
+      if (sub === 'clear' || sub === 'off') {
+        this.config.update({ claimBounds: null });
+        await ctx.reply('✅ Land claim bounds cleared (chat deny detection still active).');
+        return;
+      }
+
+      if (sub === 'check') {
+        const check = this.mcBot.builder.checkClaim();
+        await ctx.reply(formatClaimReport(check), { parse_mode: 'Markdown' });
+        return;
+      }
+
+      if (args.length === 4 && args.every((n) => /^-?\d+$/.test(n))) {
+        const bounds = normalizeBounds({
+          x1: Number.parseInt(args[0], 10),
+          z1: Number.parseInt(args[1], 10),
+          x2: Number.parseInt(args[2], 10),
+          z2: Number.parseInt(args[3], 10),
+        });
+        this.config.update({ claimBounds: bounds });
+        const check = this.mcBot.builder.checkClaim();
+        const extra = this.mcBot.builder.schematic && this.mcBot.builder.origin
+          ? `\n\n${formatClaimReport(check)}`
+          : '';
+        await ctx.reply(
+          `✅ Land claim bounds saved: \`${bounds.minX}, ${bounds.minZ}\` → \`${bounds.maxX}, ${bounds.maxZ}\`${extra}`,
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+
+      const cur = this.config.state.claimBounds;
+      const status = cur
+        ? `Current claim: \`${cur.minX}, ${cur.minZ}\` → \`${cur.maxX}, ${cur.maxZ}\``
+        : 'No land claim bounds set yet.';
+      await ctx.reply(
+        [
+          `🛡 *Land Claim Guard*`,
+          status,
+          '',
+          'Usage:',
+          '`/claim <x1> <z1> <x2> <z2>` — set claimed rectangle',
+          '`/claim check` — check if loaded build fits inside claim',
+          '`/claim clear` — remove bounds',
+        ].join('\n'),
+        { parse_mode: 'Markdown' }
+      );
+    });
+
+    bot.command('bypassclaim', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const arg = (ctx.match || '').trim().toLowerCase();
+      if (arg === 'on') {
+        this.config.update({ bypassClaim: true });
+        await ctx.reply(
+          '⚠️ Claim bypass turned *ON* — bot can now build on free/unclaimed land (and outside configured claim bounds). Server claim-deny protection messages still pause safely if you hit another player\'s claim.',
+          { parse_mode: 'Markdown' }
+        );
+      } else if (arg === 'off') {
+        this.config.update({ bypassClaim: false });
+        await ctx.reply('🛡 Claim bypass turned *OFF* — strict land claim bounds check restored.', {
+          parse_mode: 'Markdown',
+        });
+      } else {
+        await ctx.reply(
+          `Claim bypass is currently *${this.config.state.bypassClaim ? 'ON' : 'OFF'}*.\nUse \`/bypassclaim on\` to build on free/unclaimed land, or \`/bypassclaim off\` to enforce claim bounds.`,
+          { parse_mode: 'Markdown' }
+        );
+      }
+    });
+
+    bot.command('defense', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const arg = (ctx.match || '').trim().toLowerCase();
+      if (arg === 'on') {
+        this.config.update({ autoDefense: true });
+        await ctx.reply('⚔️ Self-defense turned *ON* (will fight back against mobs & players who hit the bot).', {
+          parse_mode: 'Markdown',
+        });
+      } else if (arg === 'off') {
+        this.config.update({ autoDefense: false });
+        await ctx.reply('🔇 Self-defense turned *OFF*.', { parse_mode: 'Markdown' });
+      } else {
+        await ctx.reply(
+          `Self-defense is currently *${this.config.state.autoDefense ? 'ON' : 'OFF'}*.\nUse \`/defense on\` or \`/defense off\`.`,
+          { parse_mode: 'Markdown' }
+        );
+      }
+    });
+
+    bot.on('message:document', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const doc = ctx.message.document;
+      if (!doc || !doc.file_name) return;
+
+      const lower = doc.file_name.toLowerCase();
+      if (!lower.endsWith('.litematic')) {
+        return;
+      }
+
+      if (doc.file_size && doc.file_size > 15 * 1024 * 1024) {
+        await ctx.reply('⚠️ `.litematic` file is too large (max 15 MB).', { parse_mode: 'Markdown' });
+        return;
+      }
+
+      try {
+        await ctx.reply(`📥 Downloading & parsing \`${doc.file_name}\`...`, { parse_mode: 'Markdown' });
+        const fileInfo = await ctx.api.getFile(doc.file_id);
+        const token = this.config.state.telegramToken;
+        const url = `https://api.telegram.org/file/bot${token}/${fileInfo.file_path}`;
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`Telegram download failed (HTTP ${resp.status})`);
+        }
+        const arrayBuf = await resp.arrayBuffer();
+        const buffer = Buffer.from(arrayBuf);
+
+        const parsed = await this.mcBot.builder.loadBuffer(buffer, doc.file_name);
+        const summary = [
+          `✅ *Loaded:* \`${parsed.name}\``,
+          this.mcBot.builder.getMaterialsText(25),
+          '',
+          'Put materials (plus `scaffolding`, `dirt`, or `cobblestone` for tall builds) in nearby chests, then send `/build start` (or `/build start <x> <y> <z>`).',
+        ];
+        if (parsed.totalBlocks > 25000) {
+          summary.push('⚠️ _Large build (>25k blocks) — consider running on a host with >512 MB RAM if needed._');
+        }
+        await ctx.reply(summary.join('\n'), { parse_mode: 'Markdown' });
+      } catch (err) {
+        console.error('[Telegram] Failed to load .litematic:', err.message);
+        await ctx.reply(`❌ Failed to load \`.litematic\`: ${err.message}`, { parse_mode: 'Markdown' });
+      }
     });
 
     bot.on('message:text', async (ctx) => {

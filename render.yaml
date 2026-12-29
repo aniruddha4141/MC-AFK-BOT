@@ -49,5 +49,7 @@ services:
         value: "14"
       - key: AUTO_ARMOR
         value: "true"
+      - key: AUTO_DEFENSE
+        value: "true"
       - key: PORT
         value: "8080"

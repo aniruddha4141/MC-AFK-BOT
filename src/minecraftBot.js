@@ -12,7 +12,11 @@ const {
   pickBestFood,
   getEquippedArmor,
   equipBestArmor,
+  pickBestWeapon,
 } = require('./inventoryUtils');
+const { SchematicBuilder } = require('./schematicBuilder');
+const { jitterDelay, smoothLook, humanAttackDelayMs } = require('./humanBehavior');
+const { isClaimDenyMessage } = require('./claimGuard');
 
 function formatReason(reason) {
   if (!reason) return 'Unknown reason';
@@ -75,6 +79,17 @@ class MinecraftAfkBot extends EventEmitter {
     this.eatInterval = null;
     this.armorDebounceTimer = null;
     this.lastNoFoodAlertAt = 0;
+
+    // Self-defense state
+    this.isDefending = false;
+    this.lastDefenseAlertAt = 0;
+
+    // Survival .litematic schematic builder
+    this.builder = new SchematicBuilder(() => (this.isConnected() ? this.bot : null), {
+      getClaimBounds: () => this.config.state.claimBounds,
+      isClaimBypassed: () => Boolean(this.config.state.bypassClaim),
+    });
+    this.builder.on('notice', (msg) => this.emit('notice', msg));
   }
 
   clearTimers() {
@@ -211,6 +226,13 @@ class MinecraftAfkBot extends EventEmitter {
       }, 1000);
     });
 
+    bot.on('entityHurt', (entity) => {
+      if (this.bot !== bot || this.state !== 'connected') return;
+      if (!entity || entity !== bot.entity) return;
+      if (!this.config.state.autoDefense) return;
+      this.defendAgainstNearestAttacker();
+    });
+
     bot.on('message', (jsonMsg, position) => {
       if (this.bot !== bot) return;
       // Forward every chat & system message verbatim; skip repeating action-bar ticks (game_info)
@@ -219,6 +241,9 @@ class MinecraftAfkBot extends EventEmitter {
       const text = raw.replace(/§[0-9a-fk-or]/gi, '');
       if (!text.trim()) return;
       console.log(`[MC Chat] ${text}`);
+      if (this.builder && this.builder.state === 'building' && isClaimDenyMessage(text)) {
+        this.builder.pauseForClaimDeny(text);
+      }
       this.emit('chat', text);
     });
 
@@ -244,6 +269,9 @@ class MinecraftAfkBot extends EventEmitter {
       this.connectedAt = null;
       this.loginSent = false;
       this.afkSent = false;
+      if (this.builder && this.builder.state === 'building') {
+        this.builder.pause();
+      }
 
       const readable = this.lastDisconnectReason || formatReason(reason);
       this.lastDisconnectReason = readable;
@@ -680,6 +708,87 @@ class MinecraftAfkBot extends EventEmitter {
     return getEquippedArmor(this.bot);
   }
 
+  async defendAgainstNearestAttacker() {
+    if (!this.isConnected() || this.isDefending) return;
+    const bot = this.bot;
+    if (!bot || !bot.entity || !bot.entities) return;
+
+    const myPos = bot.entity.position;
+    let target = null;
+    let bestDist = 6.5;
+
+    for (const ent of Object.values(bot.entities)) {
+      if (!ent || ent === bot.entity || !ent.position) continue;
+      if (ent.type !== 'hostile' && ent.type !== 'player') continue;
+      const dist = myPos.distanceTo(ent.position);
+      if (dist < bestDist) {
+        bestDist = dist;
+        target = ent;
+      }
+    }
+
+    if (!target) return;
+
+    this.isDefending = true;
+    const attackerName = target.username || target.name || target.displayName || 'attacker';
+    const now = Date.now();
+    if (now - this.lastDefenseAlertAt > 15000) {
+      this.lastDefenseAlertAt = now;
+      this.emit('notice', `⚔️ Hit by \`${attackerName}\` — defending!`);
+    }
+
+    try {
+      const weapon = pickBestWeapon(bot);
+      if (weapon) {
+        await bot.equip(weapon, 'hand');
+        await jitterDelay(80, 140);
+      }
+
+      const deadline = Date.now() + 20000;
+      while (
+        this.bot === bot &&
+        this.isConnected() &&
+        this.config.state.autoDefense &&
+        Date.now() < deadline &&
+        target.isValid !== false
+      ) {
+        const liveTarget = bot.entities[target.id];
+        if (!liveTarget || !liveTarget.position) break;
+
+        const dist = bot.entity.position.distanceTo(liveTarget.position);
+        if (dist > 12) break;
+
+        const aimY = liveTarget.position.y + (liveTarget.height ? liveTarget.height * 0.65 : 1.0);
+        const dx = liveTarget.position.x - bot.entity.position.x;
+        const dy = aimY - (bot.entity.position.y + 1.62);
+        const dz = liveTarget.position.z - bot.entity.position.z;
+        const horiz = Math.hypot(dx, dz) || 0.001;
+        const yaw = Math.atan2(-dx, -dz);
+        const pitch = Math.atan2(dy, horiz);
+
+        await smoothLook(bot, yaw, pitch, 3);
+
+        if (dist <= 3.6) {
+          bot.attack(liveTarget);
+          await jitterDelay(humanAttackDelayMs(), humanAttackDelayMs() + 90);
+        } else {
+          bot.setControlState('forward', true);
+          await jitterDelay(220, 320);
+          bot.setControlState('forward', false);
+        }
+      }
+    } catch (err) {
+      console.warn('[Defense] Error during self-defense:', err.message);
+    } finally {
+      try {
+        bot.setControlState('forward', false);
+      } catch {
+        // ignore
+      }
+      this.isDefending = false;
+    }
+  }
+
   getPlayers() {
     if (!this.isConnected() || !this.bot.players) return [];
     return Object.keys(this.bot.players).sort((a, b) => a.localeCompare(b));
@@ -697,6 +806,9 @@ class MinecraftAfkBot extends EventEmitter {
       autoEat,
       autoEatThreshold,
       autoArmor,
+      autoDefense,
+      claimBounds,
+      bypassClaim,
     } = this.config.state;
     const connected = this.isConnected();
     const pos = connected && this.bot.entity && this.bot.entity.position
@@ -725,10 +837,15 @@ class MinecraftAfkBot extends EventEmitter {
       autoEat,
       autoEatThreshold,
       autoArmor,
+      autoDefense,
+      defending: this.isDefending,
+      claimBounds,
+      bypassClaim,
       armor: connected ? this.getArmorSummary() : null,
       passwordConfigured: this.config.hasLoginPassword(),
       playerCount: connected ? this.getPlayers().length : 0,
       timer: this.getTimerStatus(),
+      build: this.builder.getStatus(),
       lastError: this.lastError,
       lastDisconnectReason: this.lastDisconnectReason,
     };

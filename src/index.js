@@ -2,15 +2,20 @@ const { createConfig } = require('./config');
 const { MinecraftAfkBot } = require('./minecraftBot');
 const { TelegramBridge } = require('./telegramBridge');
 const { startHealthServer } = require('./healthServer');
+const { OtpAuthManager } = require('./authManager');
 
 function main() {
   const config = createConfig();
+  const auth = new OtpAuthManager();
   const mcBot = new MinecraftAfkBot(config);
-  const telegram = new TelegramBridge({ config, mcBot });
+  const telegram = new TelegramBridge({ config, mcBot, auth });
 
   const server = startHealthServer({
     port: config.state.port,
     getStatus: () => mcBot.getStatus(),
+    auth,
+    mcBot,
+    config,
   });
 
   telegram.start();
