@@ -84,11 +84,19 @@ function saveState(state) {
       autoEatThreshold: state.autoEatThreshold || 14,
       autoArmor: state.autoArmor !== undefined ? Boolean(state.autoArmor) : true,
       autoDefense: state.autoDefense !== undefined ? Boolean(state.autoDefense) : true,
+      webUrl: state.webUrl || '',
     };
     fs.writeFileSync(STATE_FILE, JSON.stringify(payload, null, 2), { mode: 0o600 });
   } catch (err) {
     console.warn('[Config] Failed to write state.json:', err.message);
   }
+}
+
+function normalizeWebUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return withProto.replace(/\/+$/, '');
 }
 
 function createConfig() {
@@ -100,6 +108,7 @@ function createConfig() {
   const envVersion = (process.env.MC_VERSION || '').trim();
   const envPassword = process.env.MC_LOGIN_PASSWORD || '';
   const envAllowedChatId = (process.env.TELEGRAM_ALLOWED_CHAT_ID || '').trim();
+  const envWebUrl = normalizeWebUrl(process.env.WEB_URL || process.env.RENDER_EXTERNAL_URL || '');
 
   const rawHost = envHost || saved.mcHost || '';
   const fallbackPort = envPort > 0 ? envPort : saved.mcPort || 25565;
@@ -136,8 +145,9 @@ function createConfig() {
         : toBool(process.env.CHAT_FORWARDING, true),
     chatFlushMs: toInt(process.env.CHAT_FLUSH_MS, 1500),
 
-    // HTTP health server
+    // HTTP health server & public Render URL
     port: toInt(process.env.PORT, 8080) || 8080,
+    webUrl: envWebUrl || normalizeWebUrl(saved.webUrl || ''),
 
     // Scheduled disconnect / reconnect timers
     autoDisconnectAfterMs: (() => {
@@ -203,4 +213,4 @@ function createConfig() {
   };
 }
 
-module.exports = { createConfig, parseHostPort };
+module.exports = { createConfig, parseHostPort, normalizeWebUrl };

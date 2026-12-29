@@ -9,6 +9,7 @@ const TELEGRAM_COMMANDS = [
   { command: 'reconnect', description: 'Reconnect to server' },
   { command: 'setuser', description: 'Change Minecraft username' },
   { command: 'setpass', description: 'Save /login password' },
+  { command: 'seturl', description: 'Set Render/Web Dashboard URL' },
   { command: 'afk', description: 'Send /afk command' },
   { command: 'login', description: 'Send /login command' },
   { command: 'screenshot', description: 'Capture bot POV screenshot' },
@@ -35,20 +36,40 @@ function onOff(val) {
   return val ? '✅ ON' : '❌ OFF';
 }
 
+function formatBar(value, max = 20, width = 10) {
+  const clamped = Math.max(0, Math.min(max, Math.round(value)));
+  const filled = Math.round((clamped / max) * width);
+  return '█'.repeat(filled) + '░'.repeat(width - filled);
+}
+
 function buildMainMenu(status) {
   const s = status || {};
+  const hasHp = s.connected && typeof s.health === 'number';
+  const hasFood = s.connected && typeof s.food === 'number';
+
+  const title = s.webUrl
+    ? `🎮 *[Minecraft Control Panel](${s.webUrl})*`
+    : `🎮 *Minecraft AFK Control Panel*`;
+
   const lines = [
-    `🎮 *Minecraft AFK Control Panel*`,
+    title,
     `Status: *${stateBadge(s.state)}*`,
     `Server: \`${s.server || 'Not set'}\` (\`${s.version || '1.20.1'}\`)`,
     `User: \`${s.username || 'Not set'}\` | Uptime: \`${s.uptime || '-'}\``,
   ];
 
+  if (hasHp || hasFood) {
+    lines.push(
+      `❤️ HP: \`${hasHp ? `${s.health}/20` : '—/20'}\` ${hasHp ? `\`${formatBar(s.health)}\`` : ''}`,
+      `🍗 Hunger: \`${hasFood ? `${s.food}/20` : '—/20'}\` ${hasFood ? `\`${formatBar(s.food)}\`` : ''}`
+    );
+  } else {
+    lines.push(`❤️ HP: \`—/20\` | 🍗 Hunger: \`—/20\``);
+  }
+
   if (s.connected) {
-    lines.push(`Vitals: ❤️ ${s.health ?? '?'} | 🍗 ${s.food ?? '?'} | 👥 ${s.playerCount ?? 0}`);
-    if (s.position) {
-      lines.push(`Pos: \`${s.position.x}, ${s.position.y}, ${s.position.z}\``);
-    }
+    const posStr = s.position ? ` | 📍 \`${s.position.x}, ${s.position.y}, ${s.position.z}\`` : '';
+    lines.push(`👥 Players: \`${s.playerCount ?? 0}\`${posStr}`);
   }
 
   const t = s.timer || {};

@@ -794,6 +794,7 @@ class MinecraftAfkBot extends EventEmitter {
       autoDefense,
       afkCommand,
       mcAuth,
+      webUrl,
     } = this.config.state;
     const connected = this.isConnected();
     const pos = connected && this.bot.entity && this.bot.entity.position
@@ -814,6 +815,7 @@ class MinecraftAfkBot extends EventEmitter {
       version: mcVersion,
       auth: mcAuth,
       afkCommand,
+      webUrl: webUrl || '',
       uptime: connected && this.connectedAt ? formatDuration(Date.now() - this.connectedAt) : null,
       health: connected && typeof this.bot.health === 'number' ? Math.round(this.bot.health) : null,
       food: connected && typeof this.bot.food === 'number' ? Math.round(this.bot.food) : null,

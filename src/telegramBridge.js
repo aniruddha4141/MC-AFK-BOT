@@ -1,5 +1,5 @@
 const { Bot, InputFile } = require('grammy');
-const { parseHostPort } = require('./config');
+const { parseHostPort, normalizeWebUrl } = require('./config');
 const {
   parseDuration,
   parseTimeOfDay,
@@ -633,14 +633,43 @@ class TelegramBridge {
         return;
       }
       const { code, expiresInSec } = this.auth.generateOtp();
-      await ctx.reply(
-        [
-          `🔐 *Bot Settings Dashboard OTP:* \`${code}\``,
-          `Expires in **${Math.round(expiresInSec / 60)} minutes** (single use).`,
-          'Enter this code on your bot website URL to manage all bot settings.',
-        ].join('\n'),
-        { parse_mode: 'Markdown' }
-      );
+      const url = this.config.state.webUrl;
+      const lines = [
+        `🔐 *Bot Settings Dashboard OTP:* \`${code}\``,
+        `Expires in **${Math.round(expiresInSec / 60)} minutes** (single use).`,
+      ];
+      if (url) {
+        lines.push(`🌐 Open: [Minecraft Control Panel](${url})`);
+      } else {
+        lines.push('Tip: set `WEB_URL` in env (or run `/seturl <url>`) to include the clickable link here.');
+      }
+      await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown', disable_web_page_preview: true });
+    });
+
+    bot.command('seturl', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const raw = (ctx.match || '').trim();
+      if (!raw) {
+        const cur = this.config.state.webUrl;
+        await ctx.reply(
+          cur
+            ? `Current Render/Web URL: \`${cur}\`\nUse \`/seturl <url>\` to change it, or \`/seturl clear\` to remove.`
+            : 'Usage: `/seturl https://your-service.onrender.com`',
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+      if (['clear', 'off', 'none'].includes(raw.toLowerCase())) {
+        this.config.update({ webUrl: '' });
+        await ctx.reply('✅ Web URL cleared.');
+        return;
+      }
+      const url = normalizeWebUrl(raw);
+      this.config.update({ webUrl: url });
+      await ctx.reply(`✅ Web URL saved: [Minecraft Control Panel](${url})`, {
+        parse_mode: 'Markdown',
+        disable_web_page_preview: true,
+      });
     });
 
     bot.command('defense', async (ctx) => {
@@ -844,11 +873,16 @@ class TelegramBridge {
           return;
         }
         const { code, expiresInSec } = this.auth.generateOtp();
+        const url = this.config.state.webUrl;
+        const lines = [
+          `🔐 *Bot Settings Dashboard OTP:* \`${code}\``,
+          `Expires in **${Math.round(expiresInSec / 60)} minutes** (single use).`,
+        ];
+        if (url) {
+          lines.push(`🌐 Open: [Minecraft Control Panel](${url})`);
+        }
         await ctx.answerCallbackQuery({ text: 'OTP generated!' }).catch(() => {});
-        await ctx.reply(
-          `🔐 *Bot Settings Dashboard OTP:* \`${code}\`\nExpires in **${Math.round(expiresInSec / 60)} minutes** (single use).`,
-          { parse_mode: 'Markdown' }
-        );
+        await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown', disable_web_page_preview: true });
         return;
       }
 
