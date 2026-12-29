@@ -84,11 +84,48 @@ function startHealthServer({ port, getStatus, auth, mcBot, config }) {
 
       // Main studio HTML (renders OTP login screen until authenticated)
       if (method === 'GET' && (urlPath === '/' || urlPath === '/index.html')) {
+        const freshHtml = fs.existsSync(INDEX_HTML_PATH)
+          ? fs.readFileSync(INDEX_HTML_PATH, 'utf8')
+          : indexHtml;
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
         });
-        res.end(indexHtml);
+        res.end(freshHtml);
+        return;
+      }
+
+      // Procedural 16x16 Minecraft texture generator module
+      if (method === 'GET' && urlPath === '/assets/textures.js') {
+        const texPath = path.join(__dirname, 'web', 'textures.js');
+        if (!fs.existsSync(texPath)) {
+          sendJson(res, 404, { ok: false, error: 'Missing textures.js' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+        });
+        fs.createReadStream(texPath).pipe(res);
+        return;
+      }
+
+      // Local Three.js vendor assets (zero external CDN dependency)
+      if (method === 'GET' && urlPath.startsWith('/vendor/three/')) {
+        const threeRoot = path.resolve(__dirname, '..', 'node_modules', 'three');
+        const rel = urlPath.slice('/vendor/three/'.length);
+        const resolved = path.resolve(threeRoot, rel);
+        if (!resolved.startsWith(threeRoot + path.sep) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+          sendJson(res, 404, { ok: false, error: 'Asset not found' });
+          return;
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        const mime = ext === '.js' ? 'application/javascript; charset=utf-8' : 'application/octet-stream';
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Cache-Control': 'public, max-age=86400',
+        });
+        fs.createReadStream(resolved).pipe(res);
         return;
       }
 
