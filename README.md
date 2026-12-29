@@ -29,10 +29,7 @@ A lightweight Node.js bot using [Mineflayer](https://github.com/PrismarineJS/min
 | `/autoeat [on\|off\|1-19]` | View or toggle auto-eating safe food from inventory & set hunger threshold |
 | `/eat` | Eat a safe food item from inventory right now |
 | `/armor [auto on\|off]` | Equip best armor from inventory & view equipped slots |
-| `/build` | Upload a `.litematic` file in Telegram and build it in survival (`start [x y z]`, `materials`, `status`, `pause`, `resume`, `stop`, `cleanup`) |
-| `/otp` | Get a 6-digit OTP to log in to the 2D/3D Web Builder Studio on your bot URL (alias: `/web`) |
-| `/claim` | Set land claim bounds (`/claim <x1> <z1> <x2> <z2>`, `check`, `clear`) — warns with exact expansion blocks/directions if a build exceeds your claim |
-| `/bypassclaim on\|off` | Allow building on free/unclaimed land (bypasses claim bounds check) |
+| `/otp` | Get a 6-digit OTP to log in to the **Bot Settings Dashboard** on your bot URL (alias: `/web`) |
 | `/defense on\|off` | Toggle self-defense against mobs & players who hit the bot |
 | `/players` | List online players |
 | `/chat on\|off` | Toggle full server chat forwarding (mentions & `/msg` private messages always forward) |

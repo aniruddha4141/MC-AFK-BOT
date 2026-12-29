@@ -1,13 +1,19 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { Vec3 } = require('vec3');
 const { parseCookies } = require('./authManager');
-const { normalizeBounds } = require('./claimGuard');
+const { parseHostPort } = require('./config');
+const {
+  parseDuration,
+  parseTimeOfDay,
+  getMsUntilTimeOfDay,
+  isValidTimeZone,
+  formatDuration,
+  formatClockTime,
+} = require('./timerUtils');
 
 const INDEX_HTML_PATH = path.join(__dirname, 'web', 'index.html');
 const SESSION_COOKIE_NAME = 'mc_afk_session';
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.writeHead(statusCode, {
@@ -18,35 +24,32 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
-function readRawBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on('data', (chunk) => {
       total += chunk.length;
-      if (total > maxBytes) {
-        reject(new Error('Payload too large (max 15 MB).'));
+      if (total > 1024 * 1024) {
+        reject(new Error('Payload too large.'));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('Invalid JSON body.'));
+      }
+    });
     req.on('error', reject);
   });
 }
 
-async function readJsonBody(req) {
-  const buf = await readRawBody(req, 1024 * 1024);
-  if (!buf.length) return {};
-  return JSON.parse(buf.toString('utf8'));
-}
-
 function startHealthServer({ port, getStatus, auth, mcBot, config }) {
-  const indexHtml = fs.existsSync(INDEX_HTML_PATH)
-    ? fs.readFileSync(INDEX_HTML_PATH, 'utf8')
-    : '<h1>MC-AFK Builder Studio</h1>';
-
   function getSessionToken(req) {
     const cookies = parseCookies(req.headers.cookie);
     return cookies[SESSION_COOKIE_NAME] || '';
@@ -57,21 +60,12 @@ function startHealthServer({ port, getStatus, auth, mcBot, config }) {
     return auth.validateSession(getSessionToken(req));
   }
 
-  function parseOrigin(obj) {
-    if (!obj || typeof obj !== 'object') return null;
-    const x = Number(obj.x);
-    const y = Number(obj.y);
-    const z = Number(obj.z);
-    if (![x, y, z].every(Number.isFinite)) return null;
-    return new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
-  }
-
   const server = http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
     const method = (req.method || 'GET').toUpperCase();
 
     try {
-      // Unauthenticated health endpoint for Render keep-alive cron pingers
+      // Public health endpoint for Render keep-alive cron pingers
       if (method === 'GET' && (urlPath === '/health' || urlPath === '/status')) {
         sendJson(res, 200, {
           ok: true,
@@ -82,50 +76,16 @@ function startHealthServer({ port, getStatus, auth, mcBot, config }) {
         return;
       }
 
-      // Main studio HTML (renders OTP login screen until authenticated)
+      // Main Bot Settings Dashboard (renders OTP login screen until authenticated)
       if (method === 'GET' && (urlPath === '/' || urlPath === '/index.html')) {
-        const freshHtml = fs.existsSync(INDEX_HTML_PATH)
+        const html = fs.existsSync(INDEX_HTML_PATH)
           ? fs.readFileSync(INDEX_HTML_PATH, 'utf8')
-          : indexHtml;
+          : '<h1>MC-AFK Bot Control Panel</h1>';
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
         });
-        res.end(freshHtml);
-        return;
-      }
-
-      // Procedural 16x16 Minecraft texture generator module
-      if (method === 'GET' && urlPath === '/assets/textures.js') {
-        const texPath = path.join(__dirname, 'web', 'textures.js');
-        if (!fs.existsSync(texPath)) {
-          sendJson(res, 404, { ok: false, error: 'Missing textures.js' });
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'public, max-age=3600',
-        });
-        fs.createReadStream(texPath).pipe(res);
-        return;
-      }
-
-      // Local Three.js vendor assets (zero external CDN dependency)
-      if (method === 'GET' && urlPath.startsWith('/vendor/three/')) {
-        const threeRoot = path.resolve(__dirname, '..', 'node_modules', 'three');
-        const rel = urlPath.slice('/vendor/three/'.length);
-        const resolved = path.resolve(threeRoot, rel);
-        if (!resolved.startsWith(threeRoot + path.sep) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
-          sendJson(res, 404, { ok: false, error: 'Asset not found' });
-          return;
-        }
-        const ext = path.extname(resolved).toLowerCase();
-        const mime = ext === '.js' ? 'application/javascript; charset=utf-8' : 'application/octet-stream';
-        res.writeHead(200, {
-          'Content-Type': mime,
-          'Cache-Control': 'public, max-age=86400',
-        });
-        fs.createReadStream(resolved).pipe(res);
+        res.end(html);
         return;
       }
 
@@ -155,96 +115,219 @@ function startHealthServer({ port, getStatus, auth, mcBot, config }) {
         return;
       }
 
-      // Everything below requires valid Telegram OTP session
+      // All endpoints below require a valid Telegram OTP session
       if (urlPath.startsWith('/api/')) {
         if (!isAuthenticated(req)) {
-          sendJson(res, 401, { ok: false, error: 'Authentication required. Ask Telegram bot /otp.' });
+          sendJson(res, 401, { ok: false, error: 'Authentication required. Send /otp to the Telegram bot.' });
           return;
         }
 
         if (method === 'GET' && urlPath === '/api/status') {
-          sendJson(res, 200, { ok: true, bot: getStatus() });
+          sendJson(res, 200, {
+            ok: true,
+            bot: getStatus(),
+            food: mcBot.getFoodSummary(),
+            players: mcBot.getPlayers(),
+          });
           return;
         }
 
-        if (method === 'GET' && urlPath === '/api/build/blueprint') {
-          const bp = mcBot.builder.getCompactBlueprint(15000);
-          const claimCheck = bp ? mcBot.builder.checkClaim() : { configured: Boolean(config.state.claimBounds) };
-          sendJson(res, 200, { ok: true, blueprint: bp, claimCheck });
-          return;
-        }
-
-        if (method === 'POST' && urlPath === '/api/build/upload') {
-          const filename = decodeURIComponent(String(req.headers['x-filename'] || 'upload.litematic'));
-          if (!filename.toLowerCase().endsWith('.litematic')) {
-            sendJson(res, 400, { ok: false, error: 'Only .litematic files are supported.' });
+        if (method === 'GET' && urlPath === '/api/screenshot') {
+          const result = mcBot.captureScreenshot();
+          if (!result.ok) {
+            sendJson(res, 400, { ok: false, error: result.error });
             return;
           }
-          const buf = await readRawBody(req, MAX_UPLOAD_BYTES);
-          await mcBot.builder.loadBuffer(buf, filename);
-          const bp = mcBot.builder.getCompactBlueprint(15000);
-          const claimCheck = mcBot.builder.checkClaim();
-          sendJson(res, 200, { ok: true, blueprint: bp, claimCheck });
-          return;
-        }
-
-        if (method === 'POST' && urlPath === '/api/build/start') {
-          const body = await readJsonBody(req);
-          const origin = parseOrigin(body.origin);
-          const resStart = await mcBot.builder.start(origin);
-          sendJson(res, resStart.ok ? 200 : 400, resStart);
-          return;
-        }
-
-        if (method === 'POST' && urlPath === '/api/build/pause') {
-          sendJson(res, 200, mcBot.builder.pause());
-          return;
-        }
-
-        if (method === 'POST' && urlPath === '/api/build/resume') {
-          sendJson(res, 200, await mcBot.builder.resume());
-          return;
-        }
-
-        if (method === 'POST' && urlPath === '/api/build/stop') {
-          sendJson(res, 200, mcBot.builder.stop());
-          return;
-        }
-
-        if (method === 'POST' && urlPath === '/api/build/cleanup') {
-          sendJson(res, 200, await mcBot.builder.cleanupScaffolds());
-          return;
-        }
-
-        if (method === 'POST' && urlPath === '/api/claim') {
-          const body = await readJsonBody(req);
-          const bounds = normalizeBounds(body);
-          if (!bounds) {
-            sendJson(res, 400, { ok: false, error: 'Provide numeric x1, z1, x2, z2 claim bounds.' });
-            return;
-          }
-          config.update({ claimBounds: bounds });
-          const origin = parseOrigin(body.origin);
-          const claimCheck = mcBot.builder.checkClaim(origin);
-          sendJson(res, 200, { ok: true, claimBounds: bounds, claimCheck });
-          return;
-        }
-
-        if (method === 'DELETE' && urlPath === '/api/claim') {
-          config.update({ claimBounds: null });
-          sendJson(res, 200, { ok: true, claimBounds: null });
+          res.writeHead(200, {
+            'Content-Type': 'image/png',
+            'Cache-Control': 'no-store',
+          });
+          res.end(result.buffer);
           return;
         }
 
         if (method === 'POST' && urlPath === '/api/settings') {
           const body = await readJsonBody(req);
           const patch = {};
-          if (typeof body.autoDefense === 'boolean') patch.autoDefense = body.autoDefense;
-          if (typeof body.autoEat === 'boolean') patch.autoEat = body.autoEat;
-          if (typeof body.autoArmor === 'boolean') patch.autoArmor = body.autoArmor;
-          if (typeof body.bypassClaim === 'boolean') patch.bypassClaim = body.bypassClaim;
+          for (const key of ['autoAfk', 'autoReconnect', 'chatForwarding', 'autoEat', 'autoArmor', 'autoDefense', 'timerLoop']) {
+            if (typeof body[key] === 'boolean') patch[key] = body[key];
+          }
+          if (body.autoEatThreshold !== undefined) {
+            const thr = Number.parseInt(body.autoEatThreshold, 10);
+            if (!Number.isFinite(thr) || thr < 1 || thr > 19) {
+              sendJson(res, 400, { ok: false, error: 'Hunger threshold must be between 1 and 19.' });
+              return;
+            }
+            patch.autoEatThreshold = thr;
+          }
+          if (typeof body.afkCommand === 'string' && body.afkCommand.trim()) {
+            const cmd = body.afkCommand.trim();
+            patch.afkCommand = cmd.startsWith('/') ? cmd : `/${cmd}`;
+          }
+          if (typeof body.timezone === 'string' && body.timezone.trim()) {
+            const tz = body.timezone.trim();
+            if (!isValidTimeZone(tz)) {
+              sendJson(res, 400, { ok: false, error: 'Invalid IANA timezone (e.g. Asia/Kolkata).' });
+              return;
+            }
+            patch.timezone = tz;
+          }
           config.update(patch);
-          sendJson(res, 200, { ok: true, updated: patch });
+          sendJson(res, 200, { ok: true, updated: patch, bot: getStatus() });
+          return;
+        }
+
+        if (method === 'POST' && urlPath === '/api/connection') {
+          const body = await readJsonBody(req);
+          const patch = {};
+          if (typeof body.host === 'string' && body.host.trim()) {
+            const parsed = parseHostPort(body.host.trim(), Number.parseInt(body.port, 10) || config.state.mcPort || 25565);
+            patch.mcHost = parsed.host;
+            patch.mcPort = parsed.port;
+          } else if (body.port !== undefined) {
+            const p = Number.parseInt(body.port, 10);
+            if (Number.isFinite(p) && p > 0 && p <= 65535) patch.mcPort = p;
+          }
+          if (typeof body.username === 'string' && body.username.trim()) {
+            patch.mcUsername = body.username.trim();
+          }
+          if (typeof body.version === 'string' && body.version.trim()) {
+            patch.mcVersion = body.version.trim();
+          }
+          if (typeof body.auth === 'string' && ['offline', 'microsoft'].includes(body.auth.trim().toLowerCase())) {
+            patch.mcAuth = body.auth.trim().toLowerCase();
+          }
+          config.update(patch);
+          if (body.reconnect) {
+            mcBot.reconnect();
+          }
+          sendJson(res, 200, { ok: true, bot: getStatus() });
+          return;
+        }
+
+        if (method === 'POST' && urlPath === '/api/password') {
+          const body = await readJsonBody(req);
+          const pw = typeof body.password === 'string' ? body.password.trim() : '';
+          if (!pw) {
+            sendJson(res, 400, { ok: false, error: 'Password cannot be empty.' });
+            return;
+          }
+          config.update({ savedLoginPassword: pw });
+          sendJson(res, 200, { ok: true, passwordConfigured: true });
+          return;
+        }
+
+        if (method === 'POST' && urlPath === '/api/timer') {
+          const body = await readJsonBody(req);
+          if (body.timezone && isValidTimeZone(body.timezone)) {
+            config.update({ timezone: body.timezone.trim() });
+          }
+          const tz = config.state.timezone;
+          const disconnectStr = String(body.disconnectAfter || '').trim();
+          const reconnectAfterStr = String(body.reconnectAfter || '').trim();
+          const reconnectAtStr = String(body.reconnectAt || '').trim();
+          const loop = typeof body.loop === 'boolean' ? body.loop : config.state.timerLoop;
+
+          let disconnectAfterMs = 0;
+          if (disconnectStr) {
+            const parsed = parseDuration(disconnectStr);
+            if (parsed === null || parsed < 0) {
+              sendJson(res, 400, { ok: false, error: 'Invalid Disconnect After duration (try 3h, 45m, 1h30m).' });
+              return;
+            }
+            disconnectAfterMs = parsed;
+          }
+
+          let reconnectAfterMs = 0;
+          let reconnectAt = '';
+          if (reconnectAfterStr) {
+            const parsed = parseDuration(reconnectAfterStr);
+            if (parsed === null || parsed < 0) {
+              sendJson(res, 400, { ok: false, error: 'Invalid Reconnect After duration (try 30m, 1h).' });
+              return;
+            }
+            reconnectAfterMs = parsed;
+          } else if (reconnectAtStr) {
+            const parsedAt = parseTimeOfDay(reconnectAtStr);
+            if (!parsedAt) {
+              sendJson(res, 400, { ok: false, error: 'Invalid Reconnect At time (try 06:00 or 10:30pm).' });
+              return;
+            }
+            reconnectAt = parsedAt.label;
+          }
+
+          // If only a reconnect time/duration is set while disconnected, schedule one-shot reconnect
+          if (disconnectAfterMs === 0 && reconnectAfterMs === 0 && reconnectAt) {
+            const waitMs = getMsUntilTimeOfDay(parseTimeOfDay(reconnectAt), tz);
+            mcBot.scheduleOneShotReconnect({ delayMs: waitMs, announce: false });
+            sendJson(res, 200, {
+              ok: true,
+              timer: mcBot.getTimerStatus(),
+              message: `Scheduled reconnect in ${formatDuration(waitMs)} (${formatClockTime(Date.now() + waitMs, tz)}).`,
+            });
+            return;
+          }
+
+          const timer = mcBot.setSchedule({ disconnectAfterMs, reconnectAfterMs, reconnectAt, loop });
+          sendJson(res, 200, { ok: true, timer });
+          return;
+        }
+
+        if (method === 'DELETE' && urlPath === '/api/timer') {
+          const timer = mcBot.clearSchedule();
+          sendJson(res, 200, { ok: true, timer });
+          return;
+        }
+
+        if (method === 'POST' && urlPath === '/api/action') {
+          const body = await readJsonBody(req);
+          const action = String(body.action || '').toLowerCase();
+
+          if (action === 'reconnect' || action === 'connect') {
+            mcBot.reconnect();
+            sendJson(res, 200, { ok: true, message: 'Reconnecting...' });
+            return;
+          }
+          if (action === 'disconnect') {
+            mcBot.disconnect();
+            sendJson(res, 200, { ok: true, message: 'Disconnected.' });
+            return;
+          }
+          if (action === 'afk') {
+            const ok = mcBot.sendAfk();
+            sendJson(res, ok ? 200 : 400, { ok, message: ok ? 'Sent AFK command.' : 'Bot is not connected.' });
+            return;
+          }
+          if (action === 'login') {
+            const ok = mcBot.sendLogin();
+            sendJson(res, ok ? 200 : 400, {
+              ok,
+              message: ok ? 'Sent /login command (password hidden).' : 'Not connected or no password saved.',
+            });
+            return;
+          }
+          if (action === 'eat') {
+            const resEat = await mcBot.eatNow({ force: false });
+            sendJson(res, resEat.ok ? 200 : 400, resEat);
+            return;
+          }
+          if (action === 'armor') {
+            const resArmor = await mcBot.equipArmorNow({ silentIfNone: false });
+            sendJson(res, resArmor.ok ? 200 : 400, resArmor);
+            return;
+          }
+          if (action === 'chat') {
+            const text = String(body.text || '').trim();
+            if (!text) {
+              sendJson(res, 400, { ok: false, error: 'Message cannot be empty.' });
+              return;
+            }
+            const resChat = text.startsWith('/') ? mcBot.sendCommand(text) : mcBot.sendChat(text);
+            sendJson(res, resChat.ok ? 200 : 400, resChat);
+            return;
+          }
+
+          sendJson(res, 400, { ok: false, error: `Unknown action: ${action}` });
           return;
         }
       }
@@ -257,7 +340,7 @@ function startHealthServer({ port, getStatus, auth, mcBot, config }) {
   });
 
   server.listen(port, '0.0.0.0', () => {
-    console.log(`[Web] Builder Studio & Health server listening on port ${port}`);
+    console.log(`[Web] Bot Settings Dashboard & Health server listening on port ${port}`);
   });
 
   return server;

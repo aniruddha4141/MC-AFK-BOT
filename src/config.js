@@ -84,8 +84,6 @@ function saveState(state) {
       autoEatThreshold: state.autoEatThreshold || 14,
       autoArmor: state.autoArmor !== undefined ? Boolean(state.autoArmor) : true,
       autoDefense: state.autoDefense !== undefined ? Boolean(state.autoDefense) : true,
-      claimBounds: state.claimBounds || null,
-      bypassClaim: Boolean(state.bypassClaim),
     };
     fs.writeFileSync(STATE_FILE, JSON.stringify(payload, null, 2), { mode: 0o600 });
   } catch (err) {
@@ -122,6 +120,7 @@ function createConfig() {
     afkCommand: (process.env.AFK_COMMAND || '/afk').trim() || '/afk',
     afkDelayMs: toInt(process.env.AFK_DELAY_MS, 2500),
     autoAfk: saved.autoAfk !== undefined ? Boolean(saved.autoAfk) : toBool(process.env.AUTO_AFK, true),
+    autoJoinOnStart: toBool(process.env.AUTO_JOIN_ON_START, false),
     autoReconnect:
       saved.autoReconnect !== undefined ? Boolean(saved.autoReconnect) : toBool(process.env.AUTO_RECONNECT, true),
     reconnectBaseMs: toInt(process.env.RECONNECT_BASE_MS, 5000),
@@ -183,11 +182,9 @@ function createConfig() {
     // Auto-armor settings
     autoArmor: saved.autoArmor !== undefined ? Boolean(saved.autoArmor) : toBool(process.env.AUTO_ARMOR, true),
 
-    // Self-defense & land claim guard
+    // Self-defense
     autoDefense:
       saved.autoDefense !== undefined ? Boolean(saved.autoDefense) : toBool(process.env.AUTO_DEFENSE, true),
-    claimBounds: saved.claimBounds || null,
-    bypassClaim: saved.bypassClaim !== undefined ? Boolean(saved.bypassClaim) : toBool(process.env.BYPASS_CLAIM, false),
   };
 
   return {

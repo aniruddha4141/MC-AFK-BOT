@@ -14,9 +14,7 @@ const {
   equipBestArmor,
   pickBestWeapon,
 } = require('./inventoryUtils');
-const { SchematicBuilder } = require('./schematicBuilder');
 const { jitterDelay, smoothLook, humanAttackDelayMs } = require('./humanBehavior');
-const { isClaimDenyMessage } = require('./claimGuard');
 
 function formatReason(reason) {
   if (!reason) return 'Unknown reason';
@@ -83,13 +81,6 @@ class MinecraftAfkBot extends EventEmitter {
     // Self-defense state
     this.isDefending = false;
     this.lastDefenseAlertAt = 0;
-
-    // Survival .litematic schematic builder
-    this.builder = new SchematicBuilder(() => (this.isConnected() ? this.bot : null), {
-      getClaimBounds: () => this.config.state.claimBounds,
-      isClaimBypassed: () => Boolean(this.config.state.bypassClaim),
-    });
-    this.builder.on('notice', (msg) => this.emit('notice', msg));
   }
 
   clearTimers() {
@@ -241,9 +232,6 @@ class MinecraftAfkBot extends EventEmitter {
       const text = raw.replace(/§[0-9a-fk-or]/gi, '');
       if (!text.trim()) return;
       console.log(`[MC Chat] ${text}`);
-      if (this.builder && this.builder.state === 'building' && isClaimDenyMessage(text)) {
-        this.builder.pauseForClaimDeny(text);
-      }
       this.emit('chat', text);
     });
 
@@ -269,9 +257,6 @@ class MinecraftAfkBot extends EventEmitter {
       this.connectedAt = null;
       this.loginSent = false;
       this.afkSent = false;
-      if (this.builder && this.builder.state === 'building') {
-        this.builder.pause();
-      }
 
       const readable = this.lastDisconnectReason || formatReason(reason);
       this.lastDisconnectReason = readable;
@@ -807,8 +792,8 @@ class MinecraftAfkBot extends EventEmitter {
       autoEatThreshold,
       autoArmor,
       autoDefense,
-      claimBounds,
-      bypassClaim,
+      afkCommand,
+      mcAuth,
     } = this.config.state;
     const connected = this.isConnected();
     const pos = connected && this.bot.entity && this.bot.entity.position
@@ -823,8 +808,12 @@ class MinecraftAfkBot extends EventEmitter {
       state: this.state,
       connected,
       server: mcHost ? `${mcHost}:${mcPort}` : null,
+      host: mcHost || '',
+      port: mcPort || 25565,
       username: (connected && this.bot.username) || mcUsername || null,
       version: mcVersion,
+      auth: mcAuth,
+      afkCommand,
       uptime: connected && this.connectedAt ? formatDuration(Date.now() - this.connectedAt) : null,
       health: connected && typeof this.bot.health === 'number' ? Math.round(this.bot.health) : null,
       food: connected && typeof this.bot.food === 'number' ? Math.round(this.bot.food) : null,
@@ -839,13 +828,10 @@ class MinecraftAfkBot extends EventEmitter {
       autoArmor,
       autoDefense,
       defending: this.isDefending,
-      claimBounds,
-      bypassClaim,
       armor: connected ? this.getArmorSummary() : null,
       passwordConfigured: this.config.hasLoginPassword(),
       playerCount: connected ? this.getPlayers().length : 0,
       timer: this.getTimerStatus(),
-      build: this.builder.getStatus(),
       lastError: this.lastError,
       lastDisconnectReason: this.lastDisconnectReason,
     };

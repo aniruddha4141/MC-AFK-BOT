@@ -20,10 +20,10 @@ function main() {
 
   telegram.start();
 
-  if (config.state.mcHost && config.state.mcUsername) {
+  if (config.state.autoJoinOnStart && config.state.mcHost && config.state.mcUsername) {
     mcBot.connect();
   } else {
-    console.log('[Main] Waiting for MC_HOST and MC_USERNAME (set in env or send /connect <ip> [port] [username] in Telegram).');
+    console.log('[Main] Standby mode — bot will not auto-join. Send /connect in Telegram (or click Reconnect on the Web Settings Dashboard) to join.');
   }
 
   const shutdown = (signal) => {
