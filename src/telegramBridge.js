@@ -8,6 +8,13 @@ const {
   formatDuration,
   formatClockTime,
 } = require('./timerUtils');
+const {
+  TELEGRAM_COMMANDS,
+  buildMainMenu,
+  buildSettingsMenu,
+  buildTimerMenu,
+  buildHelpMenu,
+} = require('./telegramUi');
 
 function splitLongText(text, maxLen = 3800) {
   if (text.length <= maxLen) return [text];
@@ -87,11 +94,24 @@ class TelegramBridge {
     }, this.config.state.chatFlushMs || 1500);
 
     this.bot.start({
-      onStart: (botInfo) => {
+      onStart: async (botInfo) => {
         console.log(`[Telegram] Connected as @${botInfo.username}`);
+        try {
+          await this.bot.api.setMyCommands(TELEGRAM_COMMANDS);
+        } catch (err) {
+          console.warn('[Telegram] Failed to setMyCommands:', err.message);
+        }
         const target = this.getAuthorizedChatId();
         if (target) {
-          this.sendNotice(`🤖 Minecraft AFK Bot is online!\nUse /status or /help to control it.`);
+          const panel = buildMainMenu(this.mcBot.getStatus());
+          try {
+            await this.bot.api.sendMessage(target, panel.text, {
+              parse_mode: 'Markdown',
+              reply_markup: panel.reply_markup,
+            });
+          } catch (err) {
+            console.warn('[Telegram] Startup panel error:', err.message);
+          }
         } else {
           console.log('[Telegram] Waiting for TELEGRAM_ALLOWED_CHAT_ID (send /start to your bot to get your Chat ID).');
         }
@@ -150,94 +170,31 @@ class TelegramBridge {
   _registerHandlers() {
     const bot = this.bot;
 
-    bot.command('start', async (ctx) => {
+    bot.command(['start', 'menu', 'panel'], async (ctx) => {
       if (!this._checkAuth(ctx)) return;
-      await ctx.reply(
-        [
-          '🎮 *Minecraft AFK Bot Bridge*',
-          '',
-          'Send any plain text message to chat in Minecraft as your bot username.',
-          'Send `/cmd <command>` to run any server command.',
-          '',
-          'Use /help for all commands and /status to check connection state.',
-        ].join('\n'),
-        { parse_mode: 'Markdown' }
-      );
+      const panel = buildMainMenu(this.mcBot.getStatus());
+      await ctx.reply(panel.text, {
+        parse_mode: 'Markdown',
+        reply_markup: panel.reply_markup,
+      });
     });
 
     bot.command('help', async (ctx) => {
       if (!this._checkAuth(ctx)) return;
-      await ctx.reply(
-        [
-          '📋 *Available Commands*',
-          '',
-          '/status - Show bot & server status',
-          '/connect `<ip> [port] [username]` - Join or switch server',
-          '/setuser `<username>` - Change Minecraft username',
-          '/setpass `<password>` - Save `/login` password (delete msg after!)',
-          '/login `[password]` - Send `/login` to server',
-          '/afk - Send `/afk` command to server',
-          '/cmd `<command>` - Run a Minecraft command (e.g. `/cmd home`)',
-          '/screenshot - Send a POV screenshot of what the bot sees (alias: /screenshop)',
-          '/timer - Set auto disconnect/reconnect timer (e.g. `/timer 3h 30m`)',
-          '/autoeat `[on|off|1-19]` - Auto-eat food from inventory & set threshold',
-          '/eat - Eat safe food from inventory right now',
-          '/armor `[auto on|off]` - Equip best armor from inventory & view slots',
-          '/otp - Get a 6-digit OTP to log in to the Bot Settings Dashboard (alias: /web)',
-          '/defense `on|off` - Toggle self-defense against mobs & players who hit the bot',
-          '/players - List online players',
-          '/chat `on|off` - Toggle server chat forwarding',
-          '/reconnect - Reconnect immediately',
-          '/disconnect - Disconnect and pause auto-reconnect',
-          '',
-          '💬 *Tip:* Any normal message without `/` is sent straight to Minecraft chat.',
-        ].join('\n'),
-        { parse_mode: 'Markdown' }
-      );
+      const help = buildHelpMenu();
+      await ctx.reply(help.text, {
+        parse_mode: 'Markdown',
+        reply_markup: help.reply_markup,
+      });
     });
 
     bot.command('status', async (ctx) => {
       if (!this._checkAuth(ctx)) return;
-      const s = this.mcBot.getStatus();
-      const lines = [
-        `📊 *Bot Status:* \`${s.state.toUpperCase()}\``,
-        `Server: \`${s.server || 'Not set'}\``,
-        `Username: \`${s.username || 'Not set'}\``,
-        `Version: \`${s.version}\``,
-        `Uptime: \`${s.uptime || '-'}\``,
-        `Login Password: ${s.passwordConfigured ? '✅ Set' : '❌ Not set'}`,
-        `Sent /login: ${s.loginSent ? '✅' : '—'} | Sent /afk: ${s.afkSent ? '✅' : '—'}`,
-        `Auto-AFK: ${s.autoAfk ? 'ON' : 'OFF'} | Auto-Reconnect: ${s.autoReconnect ? 'ON' : 'OFF'}`,
-        `Auto-Eat: ${s.autoEat ? `ON (≤${s.autoEatThreshold})` : 'OFF'} | Auto-Armor: ${s.autoArmor ? 'ON' : 'OFF'}`,
-        `Auto-Defense: ${s.autoDefense ? 'ON' : 'OFF'} | Chat Forwarding: ${s.chatForwarding ? 'ON' : 'OFF'}`,
-      ];
-      if (s.connected) {
-        lines.push(`Health: ${s.health ?? '?'} | Food: ${s.food ?? '?'} | Players: ${s.playerCount}`);
-        if (s.position) {
-          lines.push(`Position: \`${s.position.x}, ${s.position.y}, ${s.position.z}\``);
-        }
-      }
-      if (s.timer) {
-        if (s.timer.nextDisconnectIn) {
-          lines.push(`⏱ Next Disconnect: \`${s.timer.nextDisconnectIn}\` (${s.timer.nextDisconnectAt})`);
-        } else if (s.timer.disconnectAfter) {
-          lines.push(`⏱ Disconnect Rule: after \`${s.timer.disconnectAfter}\` (${s.timer.loop ? 'loop' : 'once'})`);
-        }
-        if (s.timer.nextReconnectIn) {
-          lines.push(`🔁 Next Reconnect: \`${s.timer.nextReconnectIn}\` (${s.timer.nextReconnectAt})`);
-        } else if (s.timer.reconnectAfter) {
-          lines.push(`🔁 Reconnect Rule: after \`${s.timer.reconnectAfter}\``);
-        } else if (s.timer.reconnectAt) {
-          lines.push(`🔁 Reconnect Rule: at \`${s.timer.reconnectAt}\` (${s.timer.timezone})`);
-        }
-      }
-      if (s.lastDisconnectReason) {
-        lines.push(`Last Disconnect: ${s.lastDisconnectReason}`);
-      }
-      if (s.lastError) {
-        lines.push(`Last Error: ${s.lastError}`);
-      }
-      await ctx.reply(lines.join('\n'), { parse_mode: 'Markdown' });
+      const panel = buildMainMenu(this.mcBot.getStatus());
+      await ctx.reply(panel.text, {
+        parse_mode: 'Markdown',
+        reply_markup: panel.reply_markup,
+      });
     });
 
     bot.command('connect', async (ctx) => {
@@ -705,10 +662,225 @@ class TelegramBridge {
       }
     });
 
+    bot.on('callback_query:data', async (ctx) => {
+      if (!this._checkAuth(ctx)) {
+        await ctx.answerCallbackQuery({ text: 'Unauthorized', show_alert: true }).catch(() => {});
+        return;
+      }
+
+      const data = String(ctx.callbackQuery.data || '');
+
+      const safeEdit = async (view) => {
+        try {
+          await ctx.editMessageText(view.text, {
+            parse_mode: 'Markdown',
+            reply_markup: view.reply_markup,
+          });
+        } catch (err) {
+          // Ignore Telegram "message is not modified" errors on rapid refresh
+          if (!String(err.message || '').includes('not modified')) {
+            console.warn('[Telegram] editMessageText warning:', err.message);
+          }
+        }
+      };
+
+      // Sub-menu navigation
+      if (data === 'ui:main') {
+        await safeEdit(buildMainMenu(this.mcBot.getStatus()));
+        await ctx.answerCallbackQuery({ text: 'Panel refreshed' }).catch(() => {});
+        return;
+      }
+      if (data === 'ui:settings') {
+        await safeEdit(buildSettingsMenu(this.config.state));
+        await ctx.answerCallbackQuery().catch(() => {});
+        return;
+      }
+      if (data === 'ui:timer') {
+        await safeEdit(buildTimerMenu(this.mcBot.getTimerStatus()));
+        await ctx.answerCallbackQuery().catch(() => {});
+        return;
+      }
+      if (data === 'ui:help') {
+        await safeEdit(buildHelpMenu());
+        await ctx.answerCallbackQuery().catch(() => {});
+        return;
+      }
+
+      // Live toggle buttons
+      if (data.startsWith('tog:')) {
+        const key = data.slice(4);
+        const allowedKeys = new Set([
+          'autoAfk',
+          'autoReconnect',
+          'chatForwarding',
+          'autoEat',
+          'autoArmor',
+          'autoDefense',
+        ]);
+        if (!allowedKeys.has(key)) {
+          await ctx.answerCallbackQuery({ text: 'Unknown setting' }).catch(() => {});
+          return;
+        }
+        const nextVal = !Boolean(this.config.state[key]);
+        this.config.update({ [key]: nextVal });
+        await safeEdit(buildSettingsMenu(this.config.state));
+        await ctx.answerCallbackQuery({ text: `${key}: ${nextVal ? 'ON' : 'OFF'}` }).catch(() => {});
+        return;
+      }
+
+      // Timer quick presets
+      if (data.startsWith('tm:')) {
+        const sub = data.slice(3);
+        if (sub === 'loop') {
+          const next = !Boolean(this.config.state.timerLoop);
+          this.config.update({ timerLoop: next });
+          await safeEdit(buildTimerMenu(this.mcBot.getTimerStatus()));
+          await ctx.answerCallbackQuery({ text: `Loop: ${next ? 'ON' : 'OFF'}` }).catch(() => {});
+          return;
+        }
+        if (sub === 'clear') {
+          this.mcBot.clearSchedule();
+          await safeEdit(buildTimerMenu(this.mcBot.getTimerStatus()));
+          await ctx.answerCallbackQuery({ text: 'Timer cleared' }).catch(() => {});
+          return;
+        }
+        const presets = {
+          '1h': { disconnectAfterMs: 3600000, reconnectAfterMs: 0 },
+          '3h': { disconnectAfterMs: 10800000, reconnectAfterMs: 0 },
+          '6h': { disconnectAfterMs: 21600000, reconnectAfterMs: 0 },
+          '3h_30m': { disconnectAfterMs: 10800000, reconnectAfterMs: 1800000 },
+          '6h_1h': { disconnectAfterMs: 21600000, reconnectAfterMs: 3600000 },
+        };
+        const preset = presets[sub];
+        if (preset) {
+          this.mcBot.setSchedule({ ...preset, reconnectAt: '' });
+          await safeEdit(buildTimerMenu(this.mcBot.getTimerStatus()));
+          await ctx.answerCallbackQuery({ text: `Timer set: ${sub.replace('_', ' + ')}` }).catch(() => {});
+          return;
+        }
+      }
+
+      // Action buttons
+      if (data === 'act:connect') {
+        const ok = this.mcBot.reconnect();
+        await safeEdit(buildMainMenu(this.mcBot.getStatus()));
+        await ctx.answerCallbackQuery({ text: ok ? 'Connecting...' : 'Set IP & username first' }).catch(() => {});
+        return;
+      }
+      if (data === 'act:disconnect') {
+        this.mcBot.disconnect();
+        await safeEdit(buildMainMenu(this.mcBot.getStatus()));
+        await ctx.answerCallbackQuery({ text: 'Disconnected' }).catch(() => {});
+        return;
+      }
+      if (data === 'act:afk') {
+        const ok = this.mcBot.sendAfk();
+        await ctx.answerCallbackQuery({ text: ok ? 'Sent AFK command' : 'Bot is not connected' }).catch(() => {});
+        return;
+      }
+      if (data === 'act:login') {
+        const ok = this.mcBot.sendLogin();
+        await ctx.answerCallbackQuery({ text: ok ? 'Sent /login' : 'Not connected or no password' }).catch(() => {});
+        return;
+      }
+      if (data === 'act:screenshot') {
+        const res = this.mcBot.captureScreenshot();
+        if (!res.ok) {
+          await ctx.answerCallbackQuery({ text: res.error, show_alert: true }).catch(() => {});
+          return;
+        }
+        await ctx.answerCallbackQuery({ text: 'Sending POV screenshot...' }).catch(() => {});
+        await ctx.replyWithPhoto(new InputFile(res.buffer, 'bot-pov.png'), { caption: res.caption });
+        return;
+      }
+      if (data === 'act:players') {
+        if (!this.mcBot.isConnected()) {
+          await ctx.answerCallbackQuery({ text: 'Bot is not connected', show_alert: true }).catch(() => {});
+          return;
+        }
+        const players = this.mcBot.getPlayers();
+        await ctx.answerCallbackQuery({ text: `${players.length} online` }).catch(() => {});
+        await ctx.reply(
+          players.length
+            ? `👥 *Online Players (${players.length}):*\n${players.join(', ')}`
+            : 'No players found.',
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+      if (data === 'act:eat') {
+        const res = await this.mcBot.eatNow({ force: false });
+        await ctx.answerCallbackQuery({
+          text: res.ok ? `Ate ${res.item}` : res.error,
+          show_alert: !res.ok,
+        }).catch(() => {});
+        return;
+      }
+      if (data === 'act:armor') {
+        const res = await this.mcBot.equipArmorNow({ silentIfNone: false });
+        if (!res.ok) {
+          await ctx.answerCallbackQuery({ text: res.error, show_alert: true }).catch(() => {});
+          return;
+        }
+        const c = res.current;
+        await ctx.answerCallbackQuery({
+          text: res.equipped.length ? `Equipped ${res.equipped.length} piece(s)` : 'Already wearing best armor',
+        }).catch(() => {});
+        await ctx.reply(
+          [
+            `🛡 *Armor* (auto: *${this.config.state.autoArmor ? 'ON' : 'OFF'}*)`,
+            `Helmet: \`${c.head || 'empty'}\``,
+            `Chestplate: \`${c.torso || 'empty'}\``,
+            `Leggings: \`${c.legs || 'empty'}\``,
+            `Boots: \`${c.feet || 'empty'}\``,
+          ].join('\n'),
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+      if (data === 'act:otp') {
+        if (!this.auth) {
+          await ctx.answerCallbackQuery({ text: 'OTP manager disabled', show_alert: true }).catch(() => {});
+          return;
+        }
+        const { code, expiresInSec } = this.auth.generateOtp();
+        await ctx.answerCallbackQuery({ text: 'OTP generated!' }).catch(() => {});
+        await ctx.reply(
+          `🔐 *Bot Settings Dashboard OTP:* \`${code}\`\nExpires in **${Math.round(expiresInSec / 60)} minutes** (single use).`,
+          { parse_mode: 'Markdown' }
+        );
+        return;
+      }
+
+      await ctx.answerCallbackQuery().catch(() => {});
+    });
+
     bot.on('message:text', async (ctx) => {
       const text = (ctx.message.text || '').trim();
-      if (!text || text.startsWith('/')) return;
+      if (!text) return;
       if (!this._checkAuth(ctx)) return;
+
+      // Any /command not matched by a built-in bot command is sent directly to Minecraft
+      if (text.startsWith('/')) {
+        const cleaned = text.replace(/^(\/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+/, '$1');
+        const res = this.mcBot.sendCommand(cleaned);
+        if (!res.ok) {
+          await ctx.reply(`⚠️ ${res.error}`);
+          return;
+        }
+        const isSensitive = /^\/(login|l|register|reg|changepassword)\b/i.test(cleaned);
+        if (isSensitive) {
+          try {
+            await ctx.deleteMessage();
+          } catch {
+            // ignore if bot lacks delete permission
+          }
+          await ctx.reply('📤 Sent sensitive command (redacted).');
+        } else {
+          await ctx.reply(`📤 Sent command: \`${cleaned}\``, { parse_mode: 'Markdown' });
+        }
+        return;
+      }
 
       const res = this.mcBot.sendChat(text);
       if (!res.ok) {
