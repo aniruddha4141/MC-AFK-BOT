@@ -593,6 +593,34 @@ class TelegramBridge {
       await ctx.reply(`👥 *Online Players (${players.length}):*\n${players.join(', ')}`, { parse_mode: 'Markdown' });
     });
 
+    bot.command(['exportshop', 'shopdump', 'shopexcel'], async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const customCmd = (ctx.match || '').trim();
+      await this._runShopExport(ctx, customCmd || '/shop');
+    });
+
+    bot.command('shopdebug', async (ctx) => {
+      if (!this._checkAuth(ctx)) return;
+      const customCmd = (ctx.match || '').trim() || '/shop';
+      const statusMsg = await ctx.reply(`🔎 Opening \`${customCmd}\` to inspect slots & lore...`, {
+        parse_mode: 'Markdown',
+      });
+      const res = await this.mcBot.debugShop(customCmd);
+      if (!res.ok) {
+        await ctx.reply(`⚠️ ${res.error}`);
+        return;
+      }
+      const chunks = splitLongText(res.text, 3600);
+      for (const chunk of chunks) {
+        await ctx.reply(chunk);
+      }
+      try {
+        await ctx.api.deleteMessage(ctx.chat.id, statusMsg.message_id);
+      } catch {
+        // ignore
+      }
+    });
+
     bot.command('chat', async (ctx) => {
       if (!this._checkAuth(ctx)) return;
       const arg = (ctx.match || '').trim().toLowerCase();
@@ -867,6 +895,15 @@ class TelegramBridge {
         );
         return;
       }
+      if (data === 'act:exportshop') {
+        if (!this.mcBot.isConnected()) {
+          await ctx.answerCallbackQuery({ text: 'Bot is not connected', show_alert: true }).catch(() => {});
+          return;
+        }
+        await ctx.answerCallbackQuery({ text: 'Starting /shop scan...' }).catch(() => {});
+        await this._runShopExport(ctx, '/shop');
+        return;
+      }
       if (data === 'act:otp') {
         if (!this.auth) {
           await ctx.answerCallbackQuery({ text: 'OTP manager disabled', show_alert: true }).catch(() => {});
@@ -952,6 +989,55 @@ class TelegramBridge {
         this.chatQueue.splice(0, this.chatQueue.length - 1000);
       }
     });
+  }
+
+  async _runShopExport(ctx, shopCommand = '/shop') {
+    if (!this.mcBot.isConnected()) {
+      await ctx.reply('⚠️ Bot is not connected to the server yet.');
+      return;
+    }
+
+    const statusMsg = await ctx.reply(
+      `📊 Scanning \`${shopCommand}\` categories & prices...\n_Read-only scan — bot will not buy or sell anything._`,
+      { parse_mode: 'Markdown' }
+    );
+
+    let lastProgressAt = 0;
+    const res = await this.mcBot.exportShop({
+      shopCommand,
+      onProgress: (text) => {
+        const now = Date.now();
+        if (now - lastProgressAt < 2500) return;
+        lastProgressAt = now;
+        ctx.api.editMessageText(ctx.chat.id, statusMsg.message_id, `📊 ${text}`).catch(() => {});
+      },
+    });
+
+    if (!res.ok) {
+      await ctx.api
+        .editMessageText(ctx.chat.id, statusMsg.message_id, `❌ Shop export failed: ${res.error}`)
+        .catch(() => ctx.reply(`❌ Shop export failed: ${res.error}`));
+      return;
+    }
+
+    const st = res.stats;
+    const caption = [
+      `📊 *EconomyShopGUI Price Sheet*`,
+      `Categories: **${st.categories}** | Items: **${st.items}**`,
+      `Buy prices: **${st.withBuyPrice}** | Sell prices: **${st.withSellPrice}**`,
+      `Sheets: \`All Items\`, \`Summary\`, plus one tab per category.`,
+    ].join('\n');
+
+    await ctx.replyWithDocument(new InputFile(res.buffer, res.filename), {
+      caption,
+      parse_mode: 'Markdown',
+    });
+
+    try {
+      await ctx.api.deleteMessage(ctx.chat.id, statusMsg.message_id);
+    } catch {
+      // ignore
+    }
   }
 
   async sendNotice(text) {

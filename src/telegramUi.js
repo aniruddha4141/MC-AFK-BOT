@@ -19,6 +19,8 @@ const TELEGRAM_COMMANDS = [
   { command: 'armor', description: 'Equip best armor & view slots' },
   { command: 'defense', description: 'Toggle self-defense' },
   { command: 'players', description: 'List online players' },
+  { command: 'exportshop', description: 'Export /shop Buy & Sell prices to Excel' },
+  { command: 'shopdebug', description: 'Inspect /shop GUI slots & lore' },
   { command: 'chat', description: 'Toggle full chat forwarding' },
   { command: 'cmd', description: 'Run any Minecraft command' },
   { command: 'otp', description: 'Get 6-digit OTP for Web Settings URL' },
@@ -100,7 +102,9 @@ function buildMainMenu(status) {
     .text('🍗 Eat Now', 'act:eat')
     .text('🛡 Equip Armor', 'act:armor')
     .row()
+    .text('📊 Export Shop', 'act:exportshop')
     .text('🔐 Web OTP', 'act:otp')
+    .row()
     .text('❓ Commands', 'ui:help');
 
   return {
@@ -201,6 +205,8 @@ function buildHelpMenu() {
     '/armor `[auto on|off]` - Equip best armor & view slots',
     '/defense `on|off` - Toggle self-defense',
     '/players - List online players',
+    '/exportshop - Scrape EconomyShopGUI /shop prices to Excel (.xlsx)',
+    '/shopdebug - Inspect /shop GUI slots & lore',
     '/chat `on|off` - Toggle full chat (mentions & `/msg` always forward)',
     '/otp - Get 6-digit OTP for Web Settings Dashboard',
     '/reconnect - Reconnect immediately',

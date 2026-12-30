@@ -32,6 +32,8 @@ A lightweight Node.js bot using [Mineflayer](https://github.com/PrismarineJS/min
 | `/otp` | Get a 6-digit OTP to log in to the **Bot Settings Dashboard** on your bot URL (alias: `/web`) |
 | `/defense on\|off` | Toggle self-defense against mobs & players who hit the bot |
 | `/players` | List online players |
+| `/exportshop` | Open EconomyShopGUI `/shop`, scan every category & page, and send an Excel (`.xlsx`) price sheet to Telegram |
+| `/shopdebug` | Inspect `/shop` GUI slots & lore |
 | `/chat on\|off` | Toggle full server chat forwarding (mentions & `/msg` private messages always forward) |
 | `/reconnect` | Reconnect immediately |
 | `/disconnect` | Disconnect and pause auto-reconnect |

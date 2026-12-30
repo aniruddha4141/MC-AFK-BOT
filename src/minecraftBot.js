@@ -15,6 +15,7 @@ const {
   pickBestWeapon,
 } = require('./inventoryUtils');
 const { jitterDelay, smoothLook, humanAttackDelayMs } = require('./humanBehavior');
+const { exportEconomyShop, debugShopMenu } = require('./shopExporter');
 
 function formatReason(reason) {
   if (!reason) return 'Unknown reason';
@@ -771,6 +772,40 @@ class MinecraftAfkBot extends EventEmitter {
         // ignore
       }
       this.isDefending = false;
+    }
+  }
+
+  async exportShop({ shopCommand = '/shop', onProgress } = {}) {
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Bot is not connected to the server.' };
+    }
+    if (this.isExportingShop) {
+      return { ok: false, error: 'A shop export is already running. Please wait...' };
+    }
+    this.isExportingShop = true;
+    try {
+      const result = await exportEconomyShop(this.bot, { shopCommand, onProgress });
+      return { ok: true, ...result };
+    } catch (err) {
+      console.error('[Shop] Export failed:', err.message);
+      return { ok: false, error: err.message };
+    } finally {
+      this.isExportingShop = false;
+    }
+  }
+
+  async debugShop(shopCommand = '/shop') {
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Bot is not connected to the server.' };
+    }
+    if (this.isExportingShop) {
+      return { ok: false, error: 'A shop export is already running.' };
+    }
+    try {
+      const text = await debugShopMenu(this.bot, shopCommand);
+      return { ok: true, text };
+    } catch (err) {
+      return { ok: false, error: err.message };
     }
   }
 
