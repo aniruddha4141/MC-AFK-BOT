@@ -65,8 +65,25 @@ function startHealthServer({ port, getStatus, auth, mcBot, config }) {
     const method = (req.method || 'GET').toUpperCase();
 
     try {
-      // Public health endpoint for Render keep-alive cron pingers
-      if (method === 'GET' && (urlPath === '/health' || urlPath === '/status')) {
+      // Minimal public health endpoint for Render health checks & keep-alive cron pingers
+      if ((method === 'GET' || method === 'HEAD') && urlPath === '/health') {
+        const body = '{"ok":true}';
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-store',
+        });
+        res.end(method === 'HEAD' ? undefined : body);
+        return;
+      }
+
+      // Public full status endpoint
+      if ((method === 'GET' || method === 'HEAD') && urlPath === '/status') {
+        if (method === 'HEAD') {
+          res.writeHead(200, { 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
         sendJson(res, 200, {
           ok: true,
           service: 'minecraft-afk-telegram-bot',
